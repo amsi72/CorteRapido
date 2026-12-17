@@ -60,12 +60,19 @@ class CropOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun applyPresetRatio(targetRatio: Float?) {
-        if (targetRatio == null || width <= 0 || height <= 0) {
+    fun applyPresetRatio(targetRatio: Float?, contentRatio: Float? = null) {
+        if (targetRatio == null) {
             setRectPercent(0f, 0f, 100f, 100f)
             return
         }
-        val viewRatio = width.toFloat() / height.toFloat()
+        val viewRatio = when {
+            contentRatio != null && contentRatio > 0.05f -> contentRatio
+            width > 0 && height > 0 -> width.toFloat() / height.toFloat()
+            else -> {
+                setRectPercent(0f, 0f, 100f, 100f)
+                return
+            }
+        }
         if (viewRatio > targetRatio) {
             val fracW = (targetRatio / viewRatio).coerceIn(minSizeFrac, 1f)
             val margin = (1f - fracW) / 2f

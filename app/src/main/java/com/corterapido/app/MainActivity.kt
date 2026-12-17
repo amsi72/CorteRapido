@@ -2,8 +2,13 @@ package com.corterapido.app
 
 import android.Manifest
 import android.app.Dialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -50,6 +55,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -58,6 +64,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.launch
@@ -74,6 +81,8 @@ class MainActivity : AppCompatActivity() {
         SPLIT(R.string.mode_split_title, R.string.mode_split_short, R.string.mode_split_desc, R.drawable.ic_split)
     }
 
+    private data class VideoMeta(val durationMs: Long, val fps: Int, val aspectRatio: Float)
+
     companion object {
         private const val KEY_URIS = "state_uris"
         private const val KEY_MODE = "state_mode"
@@ -81,21 +90,36 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_END_MS = "state_end_ms"
         private const val KEY_DUR_MS = "state_dur_ms"
         private const val KEY_FPS = "state_fps"
+        private const val KEY_VIDEO_RATIO = "state_video_ratio"
         private const val KEY_SPEED = "state_speed"
         private const val KEY_HAS_RANGE = "state_has_range"
         private const val KEY_PLAY_POS = "state_play_pos"
         private const val KEY_IS_PLAYING = "state_is_playing"
         private const val KEY_MEDIA_INDEX = "state_media_index"
+        private const val KEY_CROP_PRESET = "state_crop_preset"
+        private const val KEY_CROP_L = "state_crop_l"
+        private const val KEY_CROP_T = "state_crop_t"
+        private const val KEY_CROP_R = "state_crop_r"
+        private const val KEY_CROP_B = "state_crop_b"
+
+        private const val DEFAULT_VIDEO_RATIO = 16f / 9f
+        private const val ACTION_LEAVE_CLOSE = "com.corterapido.app.ACTION_LEAVE_CLOSE"
+        private const val EXTRA_REQUEST_FLOAT = "extra_request_float"
+        private const val LEAVE_CHANNEL_ID = "corte_rapido_leave_prompt"
+        private const val LEAVE_NOTIF_ID = 7202
     }
 
     private val selectedVideos = mutableListOf<Uri>()
     private var currentMode = EditMode.TRIM
     private var currentDurationMs: Long = 30_000L
     private var currentFps: Int = 30
+    private var currentVideoAspectRatio: Float = DEFAULT_VIDEO_RATIO
     private var currentSpeed: Float = 1.0f
     private var hasUserRange: Boolean = false
     private var isUpdatingCropFields = false
+    private var lastSelectedCropPresetIdx = CropPreset.ORIGINAL.ordinal
     private var isFullscreen = false
+    private var suppressLeavePrompt = false
 
     private val speedValues = floatArrayOf(0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f)
     private val speedLabels = arrayOf("0,5x (Slow 2x)", "0,75x (Slow)", "1x (Normal)", "1,5x", "2x", "2,5x", "3x")
@@ -104,6 +128,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootStack: FrameLayout
     private lateinit var mainUiLayout: LinearLayout
+    private lateinit var topBar: LinearLayout
+    private lateinit var contentLayout: LinearLayout
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var fullscreenVideoHost: FrameLayout
     private lateinit var fullscreenTimeText: TextView
@@ -111,9 +137,13 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var folderStatusText: TextView
     private lateinit var processingBanner: TextView
+    private lateinit var previewWrapper: FrameLayout
+    private lateinit var previewCard: LinearLayout
     private lateinit var previewHintText: TextView
+    private lateinit var previewHost: FrameLayout
     private lateinit var previewFrame: FrameLayout
     private lateinit var playerView: PlayerView
+    private lateinit var playerControlsStrip: LinearLayout
     private lateinit var cropOverlayView: CropOverlayView
     private lateinit var speedBtnText: TextView
     private var exoPlayer: ExoPlayer? = null
@@ -121,6 +151,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modePickerRow: LinearLayout
     private lateinit var activeModeButtonText: TextView
     private val modeChipViews = mutableMapOf<EditMode, LinearLayout>()
+    private val modeChipIcons = mutableMapOf<EditMode, ImageView>()
     private val modeChipLabels = mutableMapOf<EditMode, TextView>()
 
     // Contextual panels
@@ -136,6 +167,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var liveTimeText: TextView
 
     // Crop controls
+    private lateinit var cropHintText: TextView
     private lateinit var cropSpinner: Spinner
     private lateinit var cropLeftInput: EditText
     private lateinit var cropRightInput: EditText
@@ -143,6 +175,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cropBottomInput: EditText
 
     // Merge controls
+    private lateinit var mergeScroll: ScrollView
     private lateinit var mergeOrderListContainer: LinearLayout
 
     // Split controls
@@ -151,6 +184,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splitCustomInput: EditText
     private lateinit var splitUnitSpinner: Spinner
     private val splitPresets = listOf(10, 15, 20, 30, 45, 60, 90)
+
+    private val leaveActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_LEAVE_CLOSE) {
+                cancelLeavePromptNotification()
+                stopService(Intent(this@MainActivity, FloatingWindowService::class.java))
+                finishAndRemoveTask()
+            }
+        }
+    }
 
     private val processingListener: (String, Boolean, String?) -> Unit = { status, finished, saved ->
         runOnUiThread {
@@ -221,6 +264,13 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
+        ContextCompat.registerReceiver(
+            this,
+            leaveActionReceiver,
+            IntentFilter(ACTION_LEAVE_CLOSE),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
         val dp = resources.displayMetrics.density
         fun Int.dp() = (this * dp).toInt()
 
@@ -243,7 +293,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Top Bar (No app title; Save location + Select videos + Floating + 3-dots on the same row)
-        val topBar = LinearLayout(this).apply {
+        topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#141E2B"))
@@ -263,7 +313,10 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = 6.dp()
             }
-            setOnClickListener { pickFolderLauncher.launch(StorageHelper.getOutputFolderUri(this@MainActivity)) }
+            setOnClickListener {
+                suppressLeavePrompt = true
+                pickFolderLauncher.launch(StorageHelper.getOutputFolderUri(this@MainActivity))
+            }
         }
         saveLocationBtn.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_folder_save)
@@ -294,7 +347,10 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = 2.dp() }
-            setOnClickListener { pickVideosLauncher.launch(arrayOf("video/*")) }
+            setOnClickListener {
+                suppressLeavePrompt = true
+                pickVideosLauncher.launch(arrayOf("video/*"))
+            }
         }
         selectBtn.addView(TextView(this).apply {
             text = getString(R.string.select_videos)
@@ -320,7 +376,10 @@ class MainActivity : AppCompatActivity() {
             background = null
             setPadding(6.dp(), 6.dp(), 6.dp(), 6.dp())
             contentDescription = getString(R.string.menu_more_desc)
-            setOnClickListener { startActivity(Intent(this@MainActivity, AboutActivity::class.java)) }
+            setOnClickListener {
+                suppressLeavePrompt = true
+                startActivity(Intent(this@MainActivity, AboutActivity::class.java))
+            }
         })
 
         mainUiLayout.addView(topBar)
@@ -338,7 +397,7 @@ class MainActivity : AppCompatActivity() {
         mainUiLayout.addView(processingBanner)
 
         // Single-screen non-scrolling container
-        val contentLayout = LinearLayout(this).apply {
+        contentLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(8.dp(), 6.dp(), 8.dp(), 6.dp())
             layoutParams = LinearLayout.LayoutParams(
@@ -437,12 +496,25 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 1. Flexible Preview Card (weight=1f so video always has generous space in portrait & landscape)
-        val previewCard = makeCard(6).apply {
+        // 1. Preview Wrapper (occupies remaining height; previewCard hugs exact video aspect ratio centered inside)
+        previewWrapper = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
+            )
+            addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                    post { updatePlayerAspectLayout() }
+                }
+            }
+        }
+
+        previewCard = makeCard(6).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
             ).apply { bottomMargin = 6.dp() }
         }
 
@@ -453,15 +525,23 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 4.dp())
         }
-        previewFrame = FrameLayout(this).apply {
+
+        previewHost = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            minimumHeight = 110.dp()
+        }
+
+        previewFrame = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                180.dp(),
+                Gravity.CENTER
+            )
             setBackgroundColor(Color.BLACK)
         }
+
         // TextureView-backed PlayerView so video renders reliably across portrait/landscape rotations
         playerView = LayoutInflater.from(this).inflate(R.layout.view_player, previewFrame, false) as PlayerView
         cropOverlayView = CropOverlayView(this).apply {
@@ -473,7 +553,8 @@ class MainActivity : AppCompatActivity() {
             onCropRectChanged = { l, t, r, b ->
                 isUpdatingCropFields = true
                 if (cropSpinner.selectedItemPosition != CropPreset.FREE.ordinal) {
-                    cropSpinner.setSelection(CropPreset.FREE.ordinal)
+                    lastSelectedCropPresetIdx = CropPreset.FREE.ordinal
+                    cropSpinner.setSelection(CropPreset.FREE.ordinal, false)
                 }
                 cropLeftInput.setText(l.roundToInt().toString())
                 cropTopInput.setText(t.roundToInt().toString())
@@ -484,9 +565,10 @@ class MainActivity : AppCompatActivity() {
         }
         previewFrame.addView(playerView)
         previewFrame.addView(cropOverlayView)
+        previewHost.addView(previewFrame)
 
         // Compact player control strip (Discreet real-time cut duration counter + Speed + Fullscreen)
-        val playerControlsStrip = LinearLayout(this).apply {
+        playerControlsStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 5.dp(), 0, 0)
@@ -563,10 +645,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         previewCard.addView(previewHintText)
-        previewCard.addView(previewFrame)
+        previewCard.addView(previewHost)
         previewCard.addView(playerControlsStrip)
         previewCard.addView(trimActionRow)
-        contentLayout.addView(previewCard)
+        previewWrapper.addView(previewCard)
+        contentLayout.addView(previewWrapper)
 
         // 2A. TRIM PANEL (Timeline only — exact time inputs moved to clock icon dialog)
         trimPanel = makeCard(6)
@@ -588,21 +671,32 @@ class MainActivity : AppCompatActivity() {
 
         // 2B. CROP PANEL
         cropPanel = makeCard(6)
-        cropPanel.addView(TextView(this).apply {
+        cropHintText = TextView(this).apply {
             text = getString(R.string.crop_drag_hint)
             setTextColor(Color.parseColor("#64B5F6"))
             textSize = 11.5f
             setPadding(0, 0, 0, 4.dp())
-        })
+        }
+        cropPanel.addView(cropHintText)
         val cropLabels = CropPreset.entries.map { getString(it.labelRes) }
         cropSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, cropLabels)
         }
         cropSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (isUpdatingCropFields || position == lastSelectedCropPresetIdx) return
+                lastSelectedCropPresetIdx = position
                 val preset = CropPreset.entries[position]
-                if (!isUpdatingCropFields && preset != CropPreset.FREE) {
-                    cropOverlayView.applyPresetRatio(preset.targetRatio)
+                when (preset) {
+                    CropPreset.ORIGINAL -> {
+                        cropOverlayView.setRectPercent(0f, 0f, 100f, 100f)
+                        syncCropInputsFromOverlay()
+                    }
+                    CropPreset.FREE -> Unit
+                    else -> {
+                        cropOverlayView.applyPresetRatio(preset.targetRatio, currentVideoAspectRatio)
+                        syncCropInputsFromOverlay()
+                    }
                 }
             }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -614,6 +708,10 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
                 if (isUpdatingCropFields) return
+                if (cropSpinner.selectedItemPosition != CropPreset.FREE.ordinal) {
+                    lastSelectedCropPresetIdx = CropPreset.FREE.ordinal
+                    cropSpinner.setSelection(CropPreset.FREE.ordinal, false)
+                }
                 val l = cropLeftInput.text.toString().toFloatOrNull() ?: 0f
                 val r = cropRightInput.text.toString().toFloatOrNull() ?: 100f
                 val t = cropTopInput.text.toString().toFloatOrNull() ?: 0f
@@ -653,7 +751,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setPadding(0, 0, 0, 4.dp())
         })
-        val mergeScroll = ScrollView(this).apply {
+        mergeScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 96.dp()
@@ -801,10 +899,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener { switchEditMode(mode) }
             }
-            chipContainer.addView(ImageView(this).apply {
+            val iconView = ImageView(this).apply {
                 setImageResource(mode.iconRes)
                 layoutParams = LinearLayout.LayoutParams(16.dp(), 16.dp()).apply { bottomMargin = 2.dp() }
-            })
+            }
             val lbl = TextView(this).apply {
                 text = getString(mode.shortRes)
                 textSize = 10.5f
@@ -814,12 +912,14 @@ class MainActivity : AppCompatActivity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }
+            chipContainer.addView(iconView)
             chipContainer.addView(lbl)
             modeChipViews[mode] = chipContainer
+            modeChipIcons[mode] = iconView
             modeChipLabels[mode] = lbl
             fixedModesRow.addView(chipContainer)
         }
@@ -861,6 +961,12 @@ class MainActivity : AppCompatActivity() {
         maybeAutoCheckUpdates()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
     private fun buildTrimActionRow(dp: Float): LinearLayout {
         fun Int.dp() = (this * dp).toInt()
         val row = LinearLayout(this).apply {
@@ -879,7 +985,7 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
                 background = bg
                 contentDescription = getString(descRes)
-                setPadding(6.dp(), 7.dp(), 6.dp(), 7.dp())
+                setPadding(6.dp(), 6.dp(), 6.dp(), 6.dp())
                 layoutParams = LinearLayout.LayoutParams(widthDp.dp(), 36.dp()).apply {
                     marginEnd = 6.dp()
                 }
@@ -916,7 +1022,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = generateBg
-            setPadding(10.dp(), 7.dp(), 10.dp(), 7.dp())
+            setPadding(10.dp(), 6.dp(), 10.dp(), 6.dp())
             layoutParams = LinearLayout.LayoutParams(0, 36.dp(), 1f)
             setOnClickListener { triggerTrimAction() }
         }
@@ -1054,8 +1160,8 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
             return
         }
-        val wasPlaying = exoPlayer?.isPlaying == true
-        val currentPos = exoPlayer?.currentPosition ?: 0L
+        val player = exoPlayer
+        val wasPlaying = player?.isPlaying == true
         isFullscreen = true
         (playerView.parent as? ViewGroup)?.removeView(playerView)
         fullscreenVideoHost.addView(
@@ -1065,11 +1171,12 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        playerView.player = exoPlayer
-        exoPlayer?.let { p ->
-            if (currentPos > 0L) p.seekTo(currentPos)
-            p.playWhenReady = wasPlaying
-        }
+        // Rebind surface cleanly so video renders immediately after reparenting
+        playerView.player = null
+        playerView.player = player
+        playerView.requestLayout()
+        player?.playWhenReady = wasPlaying
+
         fullscreenSpeedBtn.text = formatSpeedShort(currentSpeed)
         fullscreenContainer.visibility = View.VISIBLE
         mainUiLayout.visibility = View.GONE
@@ -1082,8 +1189,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun exitFullscreen() {
         if (!isFullscreen) return
-        val wasPlaying = exoPlayer?.isPlaying == true
-        val currentPos = exoPlayer?.currentPosition ?: 0L
+        val player = exoPlayer
+        val wasPlaying = player?.isPlaying == true
         isFullscreen = false
         (playerView.parent as? ViewGroup)?.removeView(playerView)
         previewFrame.addView(
@@ -1094,17 +1201,81 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        playerView.player = exoPlayer
-        exoPlayer?.let { p ->
-            if (currentPos > 0L) p.seekTo(currentPos)
-            p.playWhenReady = wasPlaying
-        }
+        playerView.player = null
+        playerView.player = player
+        playerView.requestLayout()
+        player?.playWhenReady = wasPlaying
+
         fullscreenContainer.visibility = View.GONE
         mainUiLayout.visibility = View.VISIBLE
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+        previewWrapper.post { updatePlayerAspectLayout() }
         timelineTrimView.invalidate()
         refreshCounterNow()
+    }
+
+    private fun updatePlayerAspectLayout() {
+        if (isFullscreen) return
+        val wrapperW = previewWrapper.width
+        val wrapperH = previewWrapper.height
+        if (wrapperW <= 0 || wrapperH <= 0) return
+
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+
+        val cardLp = previewCard.layoutParams as? ViewGroup.MarginLayoutParams
+        val cardVertMargins = (cardLp?.topMargin ?: 0) + (cardLp?.bottomMargin ?: 0)
+        val availW = (wrapperW - previewCard.paddingLeft - previewCard.paddingRight - (cardLp?.leftMargin ?: 0) - (cardLp?.rightMargin ?: 0)).coerceAtLeast(1)
+
+        val hintH = if (previewHintText.visibility == View.VISIBLE) {
+            previewHintText.measuredHeight.takeIf { it > 0 } ?: 18.dp()
+        } else 0
+        val stripH = playerControlsStrip.measuredHeight.takeIf { it > 0 } ?: 26.dp()
+        val actionH = if (trimActionRow.visibility == View.VISIBLE) {
+            trimActionRow.measuredHeight.takeIf { it > 0 } ?: 40.dp()
+        } else 0
+        val cardChromeH = previewCard.paddingTop + previewCard.paddingBottom + cardVertMargins + hintH + stripH + actionH
+        val availH = (wrapperH - cardChromeH).coerceAtLeast(64.dp())
+
+        val ratio = currentVideoAspectRatio.coerceIn(0.25f, 4.0f)
+        var targetW = availW
+        var targetH = (targetW / ratio).roundToInt()
+        if (targetH > availH) {
+            targetH = availH
+            targetW = (targetH * ratio).roundToInt().coerceAtMost(availW)
+        }
+        targetW = targetW.coerceAtLeast(1)
+        targetH = targetH.coerceAtLeast(1)
+
+        val lp = previewFrame.layoutParams as FrameLayout.LayoutParams
+        if (lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
+            lp.width = targetW
+            lp.height = targetH
+            lp.gravity = Gravity.CENTER
+            previewFrame.layoutParams = lp
+            playerView.requestLayout()
+            cropOverlayView.requestLayout()
+        }
+        reapplyCropPresetIfNeeded()
+    }
+
+    private fun reapplyCropPresetIfNeeded() {
+        val pos = cropSpinner.selectedItemPosition
+        val preset = CropPreset.entries.getOrElse(pos) { CropPreset.ORIGINAL }
+        if (preset != CropPreset.ORIGINAL && preset != CropPreset.FREE) {
+            cropOverlayView.applyPresetRatio(preset.targetRatio, currentVideoAspectRatio)
+            syncCropInputsFromOverlay()
+        }
+    }
+
+    private fun syncCropInputsFromOverlay() {
+        isUpdatingCropFields = true
+        cropLeftInput.setText((cropOverlayView.leftFrac * 100f).roundToInt().toString())
+        cropTopInput.setText((cropOverlayView.topFrac * 100f).roundToInt().toString())
+        cropRightInput.setText((cropOverlayView.rightFrac * 100f).roundToInt().toString())
+        cropBottomInput.setText((cropOverlayView.bottomFrac * 100f).roundToInt().toString())
+        isUpdatingCropFields = false
     }
 
     private fun showExactTimeDialog() {
@@ -1255,9 +1426,11 @@ class MainActivity : AppCompatActivity() {
 
         for (intent in candidates) {
             try {
+                suppressLeavePrompt = true
                 startActivity(intent)
                 return
             } catch (_: Exception) {
+                suppressLeavePrompt = false
             }
         }
         Toast.makeText(this, getString(R.string.open_folder_unavailable), Toast.LENGTH_SHORT).show()
@@ -1293,6 +1466,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchFloatingWindow() {
+        suppressLeavePrompt = true
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, getString(R.string.floating_permission_hint), Toast.LENGTH_LONG).show()
             val intent = Intent(
@@ -1302,7 +1476,10 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
             return
         }
-        startService(Intent(this, FloatingWindowService::class.java))
+        val svcIntent = Intent(this, FloatingWindowService::class.java).apply {
+            action = FloatingWindowService.ACTION_SHOW_OVERLAY
+        }
+        startService(svcIntent)
         moveTaskToBack(true)
     }
 
@@ -1319,6 +1496,12 @@ class MainActivity : AppCompatActivity() {
         FloatingBridge.onMarkEnd = {
             runOnUiThread { markEndFromPlayback() }
         }
+        FloatingBridge.onCloseApp = {
+            runOnUiThread {
+                cancelLeavePromptNotification()
+                finishAndRemoveTask()
+            }
+        }
         FloatingBridge.getStatusSummary = {
             val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
             if (selectedVideos.isEmpty()) {
@@ -1326,6 +1509,84 @@ class MainActivity : AppCompatActivity() {
             } else {
                 buildLiveCounterText(pos)
             }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (suppressLeavePrompt || isFinishing || isDestroyed || isChangingConfigurations) return
+        if (VideoProcessingService.isRunning || FloatingWindowService.isRunning) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isInteractive) return
+
+        if (Settings.canDrawOverlays(this)) {
+            try {
+                startService(Intent(this, FloatingWindowService::class.java).apply {
+                    action = FloatingWindowService.ACTION_SHOW_LEAVE_PROMPT
+                })
+            } catch (_: Exception) {
+            }
+        } else {
+            showLeavePromptNotification()
+        }
+    }
+
+    private fun showLeavePromptNotification() {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (nm.getNotificationChannel(LEAVE_CHANNEL_ID) == null) {
+                    nm.createNotificationChannel(
+                        NotificationChannel(
+                            LEAVE_CHANNEL_ID,
+                            getString(R.string.leave_notif_channel_name),
+                            NotificationManager.IMPORTANCE_HIGH
+                        )
+                    )
+                }
+            }
+
+            val floatIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_REQUEST_FLOAT, true)
+            }
+            val floatPi = PendingIntent.getActivity(
+                this,
+                7203,
+                floatIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val closeIntent = Intent(ACTION_LEAVE_CLOSE).setPackage(packageName)
+            val closePi = PendingIntent.getBroadcast(
+                this,
+                7204,
+                closeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notif = NotificationCompat.Builder(this, LEAVE_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_cut)
+                .setContentTitle(getString(R.string.leave_prompt_title))
+                .setContentText(getString(R.string.leave_prompt_message))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(floatPi)
+                .addAction(0, getString(R.string.leave_prompt_keep_floating), floatPi)
+                .addAction(0, getString(R.string.leave_prompt_close), closePi)
+                .build()
+
+            nm.notify(LEAVE_NOTIF_ID, notif)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelLeavePromptNotification() {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.cancel(LEAVE_NOTIF_ID)
+        } catch (_: Exception) {
         }
     }
 
@@ -1353,27 +1614,85 @@ class MainActivity : AppCompatActivity() {
         splitPanel.visibility = if (mode == EditMode.SPLIT) View.VISIBLE else View.GONE
 
         cropOverlayView.visibility = if (mode == EditMode.CROP) View.VISIBLE else View.GONE
-        if (mode == EditMode.CROP && cropSpinner.selectedItemPosition == CropPreset.ORIGINAL.ordinal) {
-            cropSpinner.setSelection(CropPreset.FREE.ordinal)
-            cropOverlayView.setRectPercent(5f, 5f, 95f, 95f)
+        if (mode == EditMode.CROP) {
+            if (cropSpinner.selectedItemPosition == CropPreset.ORIGINAL.ordinal) {
+                isUpdatingCropFields = true
+                lastSelectedCropPresetIdx = CropPreset.FREE.ordinal
+                cropSpinner.setSelection(CropPreset.FREE.ordinal, false)
+                cropOverlayView.setRectPercent(5f, 5f, 95f, 95f)
+                isUpdatingCropFields = false
+                syncCropInputsFromOverlay()
+            } else {
+                reapplyCropPresetIfNeeded()
+            }
         }
         if (mode == EditMode.MERGE) {
             rebuildMergeOrderList()
         }
         refreshCounterNow()
+        previewWrapper.post { updatePlayerAspectLayout() }
     }
 
     private fun applyOrientationLayout(orientation: Int) {
         val isLandscape = orientation == Configuration.ORIENTATION_LANDSCAPE
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+
+        topBar.setPadding(8.dp(), if (isLandscape) 4.dp() else 6.dp(), 4.dp(), if (isLandscape) 4.dp() else 6.dp())
+        contentLayout.setPadding(if (isLandscape) 6.dp() else 8.dp(), if (isLandscape) 4.dp() else 6.dp(), if (isLandscape) 6.dp() else 8.dp(), if (isLandscape) 4.dp() else 6.dp())
+
+        val cardPadH = if (isLandscape) 6.dp() else 8.dp()
+        val cardPadV = if (isLandscape) 4.dp() else 6.dp()
+        val cardBottom = if (isLandscape) 4.dp() else 6.dp()
+        listOf(previewCard, trimPanel, cropPanel, mergePanel, silencePanel, splitPanel).forEach { card ->
+            card.setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
+            (card.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin = cardBottom
+        }
+
+        val actionH = if (isLandscape) 32.dp() else 36.dp()
+        for (i in 0 until trimActionRow.childCount) {
+            trimActionRow.getChildAt(i)?.layoutParams?.height = actionH
+        }
+        trimActionRow.requestLayout()
+
+        cropHintText.visibility = if (isLandscape) View.GONE else View.VISIBLE
+        mergeScroll.layoutParams = (mergeScroll.layoutParams as LinearLayout.LayoutParams).apply {
+            height = if (isLandscape) 62.dp() else 96.dp()
+            bottomMargin = if (isLandscape) 4.dp() else 6.dp()
+        }
+        timelineTrimView.setCompact(isLandscape)
+
         // Hide secondary mode dropdown in landscape to maximize video area; 5 mode buttons stay visible
         modePickerRow.visibility = if (isLandscape) View.GONE else View.VISIBLE
+
+        EditMode.entries.forEach { mode ->
+            val chip = modeChipViews[mode] ?: return@forEach
+            val icon = modeChipIcons[mode] ?: return@forEach
+            chip.orientation = if (isLandscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            chip.setPadding(2.dp(), if (isLandscape) 4.dp() else 5.dp(), 2.dp(), if (isLandscape) 4.dp() else 5.dp())
+            icon.layoutParams = LinearLayout.LayoutParams(
+                if (isLandscape) 14.dp() else 16.dp(),
+                if (isLandscape) 14.dp() else 16.dp()
+            ).apply {
+                if (isLandscape) {
+                    marginEnd = 4.dp()
+                    bottomMargin = 0
+                } else {
+                    marginEnd = 0
+                    bottomMargin = 2.dp()
+                }
+            }
+        }
+
+        previewWrapper.post { updatePlayerAspectLayout() }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyOrientationLayout(newConfig.orientation)
-        // Preserve active video, playback state, and cut markers seamlessly across portrait/landscape rotation
+        // Preserve active video, playback state, crop frame, and cut markers seamlessly across portrait/landscape rotation
         playerView.requestLayout()
+        cropOverlayView.invalidate()
         timelineTrimView.invalidate()
         refreshCounterNow()
     }
@@ -1579,6 +1898,21 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        val rawRatio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                        val orientedRatio = if (videoSize.unappliedRotationDegrees == 90 || videoSize.unappliedRotationDegrees == 270) {
+                            if (rawRatio > 0.05f) 1f / rawRatio else DEFAULT_VIDEO_RATIO
+                        } else {
+                            rawRatio
+                        }
+                        if (orientedRatio in 0.25f..4.0f && kotlin.math.abs(orientedRatio - currentVideoAspectRatio) > 0.01f) {
+                            currentVideoAspectRatio = orientedRatio
+                            previewWrapper.post { updatePlayerAspectLayout() }
+                        }
+                    }
+                }
             })
         }
     }
@@ -1586,28 +1920,37 @@ class MainActivity : AppCompatActivity() {
     private fun onVideosUpdated() {
         val firstUri = selectedVideos.firstOrNull()
         if (firstUri != null) {
-            val (dur, fps) = readVideoMetadata(firstUri)
-            currentDurationMs = max(1000L, dur)
-            currentFps = fps.coerceIn(15, 120)
+            val meta = readVideoMetadata(firstUri)
+            currentDurationMs = max(1000L, meta.durationMs)
+            currentFps = meta.fps.coerceIn(15, 120)
+            currentVideoAspectRatio = meta.aspectRatio
             if (!hasUserRange) {
                 timelineTrimView.setDurationAndRange(currentDurationMs, 0L, currentDurationMs)
             }
+        } else {
+            currentVideoAspectRatio = DEFAULT_VIDEO_RATIO
         }
         updateMergePreview()
         rebuildMergeOrderList()
+        previewWrapper.post { updatePlayerAspectLayout() }
         refreshCounterNow()
     }
 
-    private fun readVideoMetadata(uri: Uri): Pair<Long, Int> {
+    private fun readVideoMetadata(uri: Uri): VideoMeta {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(this, uri)
             val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 30_000L
             val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
                 ?.toFloatOrNull()?.roundToInt() ?: 30
-            dur to (if (fps > 0) fps else 30)
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val (w, h) = if (rot == 90 || rot == 270) rawH to rawW else rawW to rawH
+            val ratio = if (w > 0 && h > 0) (w.toFloat() / h.toFloat()).coerceIn(0.25f, 4.0f) else DEFAULT_VIDEO_RATIO
+            VideoMeta(dur, if (fps > 0) fps else 30, ratio)
         } catch (_: Exception) {
-            30_000L to 30
+            VideoMeta(30_000L, 30, DEFAULT_VIDEO_RATIO)
         } finally {
             retriever.release()
         }
@@ -1617,7 +1960,9 @@ class MainActivity : AppCompatActivity() {
         val player = exoPlayer ?: return
         if (selectedVideos.isEmpty()) {
             player.clearMediaItems()
+            currentVideoAspectRatio = DEFAULT_VIDEO_RATIO
             previewHintText.visibility = View.VISIBLE
+            previewWrapper.post { updatePlayerAspectLayout() }
             return
         }
         previewHintText.visibility = View.GONE
@@ -1797,6 +2142,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_FLOAT, false) == true) {
+            intent.removeExtra(EXTRA_REQUEST_FLOAT)
+            cancelLeavePromptNotification()
+            launchFloatingWindow()
+            return
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("video/") == true) {
             val sharedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -1943,11 +2294,17 @@ class MainActivity : AppCompatActivity() {
         outState.putLong(KEY_END_MS, timelineTrimView.endMs)
         outState.putLong(KEY_DUR_MS, currentDurationMs)
         outState.putInt(KEY_FPS, currentFps)
+        outState.putFloat(KEY_VIDEO_RATIO, currentVideoAspectRatio)
         outState.putFloat(KEY_SPEED, currentSpeed)
         outState.putBoolean(KEY_HAS_RANGE, hasUserRange)
         outState.putLong(KEY_PLAY_POS, exoPlayer?.currentPosition ?: 0L)
         outState.putBoolean(KEY_IS_PLAYING, exoPlayer?.isPlaying == true)
         outState.putInt(KEY_MEDIA_INDEX, exoPlayer?.currentMediaItemIndex ?: 0)
+        outState.putInt(KEY_CROP_PRESET, cropSpinner.selectedItemPosition)
+        outState.putFloat(KEY_CROP_L, cropOverlayView.leftFrac * 100f)
+        outState.putFloat(KEY_CROP_T, cropOverlayView.topFrac * 100f)
+        outState.putFloat(KEY_CROP_R, cropOverlayView.rightFrac * 100f)
+        outState.putFloat(KEY_CROP_B, cropOverlayView.bottomFrac * 100f)
     }
 
     private fun restoreSavedState(state: Bundle) {
@@ -1958,10 +2315,25 @@ class MainActivity : AppCompatActivity() {
         }
         currentDurationMs = state.getLong(KEY_DUR_MS, 30_000L)
         currentFps = state.getInt(KEY_FPS, 30)
+        currentVideoAspectRatio = state.getFloat(KEY_VIDEO_RATIO, DEFAULT_VIDEO_RATIO).coerceIn(0.25f, 4.0f)
         currentSpeed = state.getFloat(KEY_SPEED, 1.0f)
         hasUserRange = state.getBoolean(KEY_HAS_RANGE, false)
         val startMs = state.getLong(KEY_START_MS, 0L)
         val endMs = state.getLong(KEY_END_MS, currentDurationMs)
+
+        val savedCropPreset = state.getInt(KEY_CROP_PRESET, CropPreset.ORIGINAL.ordinal)
+            .coerceIn(0, CropPreset.entries.lastIndex)
+        val cL = state.getFloat(KEY_CROP_L, 5f)
+        val cT = state.getFloat(KEY_CROP_T, 5f)
+        val cR = state.getFloat(KEY_CROP_R, 95f)
+        val cB = state.getFloat(KEY_CROP_B, 95f)
+
+        isUpdatingCropFields = true
+        lastSelectedCropPresetIdx = savedCropPreset
+        cropSpinner.setSelection(savedCropPreset, false)
+        cropOverlayView.setRectPercent(cL, cT, cR, cB)
+        isUpdatingCropFields = false
+        syncCropInputsFromOverlay()
 
         speedBtnText.text = formatSpeedShort(currentSpeed)
         fullscreenSpeedBtn.text = formatSpeedShort(currentSpeed)
@@ -1978,6 +2350,7 @@ class MainActivity : AppCompatActivity() {
             exoPlayer?.playWhenReady = wasPlaying
             rebuildMergeOrderList()
         }
+        previewWrapper.post { updatePlayerAspectLayout() }
         refreshCounterNow()
     }
 
@@ -1992,6 +2365,7 @@ class MainActivity : AppCompatActivity() {
                     .setTitle(getString(R.string.update_available_title, result.latestVersion))
                     .setMessage(getString(R.string.update_available_message, result.latestVersion))
                     .setPositiveButton(R.string.update_download) { _, _ ->
+                        suppressLeavePrompt = true
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.releaseUrl)))
                     }
                     .setNegativeButton(R.string.update_later, null)
@@ -2014,6 +2388,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        suppressLeavePrompt = false
+        cancelLeavePromptNotification()
+        if (FloatingWindowService.isPromptShowing) {
+            try {
+                startService(Intent(this, FloatingWindowService::class.java).apply {
+                    action = FloatingWindowService.ACTION_DISMISS_LEAVE_PROMPT
+                })
+            } catch (_: Exception) {
+            }
+        }
         acquireScreenWakeLock()
     }
 
@@ -2031,11 +2415,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         releaseScreenWakeLock()
+        cancelLeavePromptNotification()
+        try {
+            unregisterReceiver(leaveActionReceiver)
+        } catch (_: Exception) {
+        }
         uiHandler.removeCallbacks(playbackTicker)
         VideoProcessingService.removeListener(processingListener)
         FloatingBridge.onTogglePlay = null
         FloatingBridge.onMarkStart = null
         FloatingBridge.onMarkEnd = null
+        FloatingBridge.onCloseApp = null
         FloatingBridge.getStatusSummary = null
         exoPlayer?.release()
         exoPlayer = null

@@ -25,12 +25,32 @@ class TimelineTrimView(context: Context) : View(context) {
     var onRangeChanged: ((startMs: Long, endMs: Long, fromUser: Boolean) -> Unit)? = null
 
     private val dp = resources.displayMetrics.density
-    private val trackHeight = 28f * dp
-    private val previewBarHeight = 22f * dp
-    private val gapBetweenBars = 5f * dp
+    private var trackHeight = 28f * dp
+    private var previewBarHeight = 22f * dp
+    private var gapBetweenBars = 5f * dp
     private val horizontalPadding = 12f * dp
-    private val topPadding = 5f * dp
-    private val knobRadius = 5.5f * dp
+    private var topPadding = 5f * dp
+    private var knobRadius = 5.5f * dp
+
+    fun setCompact(compact: Boolean) {
+        if (compact) {
+            trackHeight = 20f * dp
+            previewBarHeight = 18f * dp
+            gapBetweenBars = 3f * dp
+            topPadding = 3f * dp
+            knobRadius = 4.5f * dp
+            textPaint.textSize = 10.5f * dp
+        } else {
+            trackHeight = 28f * dp
+            previewBarHeight = 22f * dp
+            gapBetweenBars = 5f * dp
+            topPadding = 5f * dp
+            knobRadius = 5.5f * dp
+            textPaint.textSize = 12f * dp
+        }
+        requestLayout()
+        invalidate()
+    }
     private val cornerRadius = 8f * dp
 
     private val outerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

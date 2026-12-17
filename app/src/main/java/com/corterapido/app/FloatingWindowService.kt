@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -21,13 +22,29 @@ object FloatingBridge {
     var onTogglePlay: (() -> Unit)? = null
     var onMarkStart: (() -> Unit)? = null
     var onMarkEnd: (() -> Unit)? = null
+    var onCloseApp: (() -> Unit)? = null
     var getStatusSummary: (() -> String)? = null
 }
 
 class FloatingWindowService : Service() {
 
+    companion object {
+        const val ACTION_SHOW_OVERLAY = "com.corterapido.app.ACTION_SHOW_OVERLAY"
+        const val ACTION_SHOW_LEAVE_PROMPT = "com.corterapido.app.ACTION_SHOW_LEAVE_PROMPT"
+        const val ACTION_DISMISS_LEAVE_PROMPT = "com.corterapido.app.ACTION_DISMISS_LEAVE_PROMPT"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var isPromptShowing: Boolean = false
+            private set
+    }
+
     private lateinit var windowManager: WindowManager
     private var floatingView: View? = null
+    private var promptView: View? = null
     private var statusLabel: TextView? = null
     private val uiHandler = Handler(Looper.getMainLooper())
 
@@ -48,11 +65,152 @@ class FloatingWindowService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        showOverlay()
-        uiHandler.post(refreshRunnable)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_DISMISS_LEAVE_PROMPT -> {
+                removePromptView()
+                if (!isRunning) stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_SHOW_LEAVE_PROMPT -> {
+                if (!Settings.canDrawOverlays(this)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (isRunning || VideoProcessingService.isRunning) {
+                    if (!isRunning) stopSelf()
+                    return START_NOT_STICKY
+                }
+                showLeavePrompt()
+                return START_NOT_STICKY
+            }
+            else -> {
+                if (!Settings.canDrawOverlays(this)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                removePromptView()
+                if (!isRunning) {
+                    showOverlay()
+                }
+                return START_NOT_STICKY
+            }
+        }
+    }
+
+    private fun overlayWindowType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    private fun showLeavePrompt() {
+        removePromptView()
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+
+        val cardBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#F5141E2B"))
+            cornerRadius = 18.dp().toFloat()
+            setStroke((1.5f * dp).toInt(), Color.parseColor("#42A5F5"))
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            setPadding(16.dp(), 14.dp(), 16.dp(), 14.dp())
+        }
+
+        root.addView(TextView(this).apply {
+            text = getString(R.string.leave_prompt_title)
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        })
+
+        root.addView(TextView(this).apply {
+            text = getString(R.string.leave_prompt_message)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, 6.dp(), 0, 12.dp())
+        })
+
+        val buttonsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        fun makePromptBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
+            val bg = GradientDrawable().apply {
+                setColor(Color.parseColor(bgHex))
+                cornerRadius = 12.dp().toFloat()
+            }
+            return TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                background = bg
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                setPadding(10.dp(), 9.dp(), 10.dp(), 9.dp())
+                setOnClickListener { onClick() }
+            }
+        }
+
+        buttonsRow.addView(makePromptBtn(getString(R.string.leave_prompt_keep_floating), "#1E88E5") {
+            removePromptView()
+            if (!isRunning) {
+                showOverlay()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 8.dp()
+            }
+        })
+
+        buttonsRow.addView(makePromptBtn(getString(R.string.leave_prompt_close), "#37474F") {
+            removePromptView()
+            removeFloatingView()
+            FloatingBridge.onCloseApp?.invoke()
+            stopSelf()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+
+        root.addView(buttonsRow)
+
+        val maxWidth = (resources.displayMetrics.widthPixels * 0.86f).toInt().coerceAtMost(320.dp())
+        val params = WindowManager.LayoutParams(
+            maxWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+
+        try {
+            promptView = root
+            windowManager.addView(root, params)
+            isPromptShowing = true
+        } catch (_: Exception) {
+            promptView = null
+            isPromptShowing = false
+            stopSelf()
+        }
     }
 
     private fun showOverlay() {
+        removeFloatingView()
         val dp = resources.displayMetrics.density
         fun Int.dp() = (this * dp).toInt()
 
@@ -68,7 +226,6 @@ class FloatingWindowService : Service() {
             setPadding(12.dp(), 10.dp(), 12.dp(), 10.dp())
         }
 
-        // Draggable Header
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -93,6 +250,7 @@ class FloatingWindowService : Service() {
                 typeface = Typeface.DEFAULT_BOLD
                 background = bg
                 gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
                 setPadding(8.dp(), 5.dp(), 8.dp(), 5.dp())
                 setOnClickListener { onClick() }
             }
@@ -136,31 +294,24 @@ class FloatingWindowService : Service() {
                 marginEnd = 5.dp()
             }
         })
-        controlsRow.addView(makeMiniBtn("Início", "#1E3A5F") {
+        controlsRow.addView(makeMiniBtn(getString(R.string.trim_start_label), "#1E3A5F") {
             FloatingBridge.onMarkStart?.invoke()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = 5.dp()
             }
         })
-        controlsRow.addView(makeMiniBtn("Fim", "#1E3A5F") {
+        controlsRow.addView(makeMiniBtn(getString(R.string.trim_end_label), "#1E3A5F") {
             FloatingBridge.onMarkEnd?.invoke()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         root.addView(controlsRow)
 
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
         val params = WindowManager.LayoutParams(
             236.dp(),
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -198,11 +349,30 @@ class FloatingWindowService : Service() {
             }
         })
 
-        floatingView = root
-        windowManager.addView(root, params)
+        try {
+            floatingView = root
+            windowManager.addView(root, params)
+            isRunning = true
+            uiHandler.post(refreshRunnable)
+        } catch (_: Exception) {
+            floatingView = null
+            isRunning = false
+            stopSelf()
+        }
     }
 
-    override fun onDestroy() {
+    private fun removePromptView() {
+        promptView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        promptView = null
+        isPromptShowing = false
+    }
+
+    private fun removeFloatingView() {
         uiHandler.removeCallbacks(refreshRunnable)
         floatingView?.let {
             try {
@@ -211,6 +381,13 @@ class FloatingWindowService : Service() {
             }
         }
         floatingView = null
+        statusLabel = null
+        isRunning = false
+    }
+
+    override fun onDestroy() {
+        removePromptView()
+        removeFloatingView()
         super.onDestroy()
     }
 }

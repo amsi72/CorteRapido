@@ -40,10 +40,14 @@ data class CropConfig(
         if (!isActive()) return null
 
         if (preset == CropPreset.FREE) {
-            val l = (leftPercent.coerceIn(0f, 95f) / 50f) - 1f
-            val r = (rightPercent.coerceIn(leftPercent + 5f, 100f) / 50f) - 1f
-            val t = 1f - (topPercent.coerceIn(0f, 95f) / 50f)
-            val b = 1f - (bottomPercent.coerceIn(topPercent + 5f, 100f) / 50f)
+            val safeLeft = leftPercent.coerceIn(0f, 95f)
+            val safeRight = rightPercent.coerceIn(safeLeft + 5f, 100f)
+            val safeTop = topPercent.coerceIn(0f, 95f)
+            val safeBottom = bottomPercent.coerceIn(safeTop + 5f, 100f)
+            val l = (safeLeft / 50f) - 1f
+            val r = (safeRight / 50f) - 1f
+            val t = 1f - (safeTop / 50f)
+            val b = 1f - (safeBottom / 50f)
             if (l >= r || b >= t) return null
             return Crop(l, r, b, t)
         }
