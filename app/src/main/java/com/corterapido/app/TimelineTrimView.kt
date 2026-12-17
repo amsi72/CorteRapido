@@ -25,11 +25,11 @@ class TimelineTrimView(context: Context) : View(context) {
     var onRangeChanged: ((startMs: Long, endMs: Long, fromUser: Boolean) -> Unit)? = null
 
     private val dp = resources.displayMetrics.density
-    private val trackHeight = 34f * dp
-    private val previewBarHeight = 28f * dp
-    private val gapBetweenBars = 8f * dp
+    private val trackHeight = 28f * dp
+    private val previewBarHeight = 22f * dp
+    private val gapBetweenBars = 5f * dp
     private val horizontalPadding = 12f * dp
-    private val topPadding = 8f * dp
+    private val topPadding = 5f * dp
     private val knobRadius = 5.5f * dp
     private val cornerRadius = 8f * dp
 

@@ -132,7 +132,7 @@
 • Nenhum vídeo ou dado pessoal é enviado para servidores externos.
 • Não há anúncios, rastreadores, SDKs de analytics ou coleta de telemetria.
 • A conexão com a internet é usada apenas quando você verifica atualizações no GitHub Releases.</string>
-    <string name="about_changelog">v1.0 (3)\n• Botões Marcar Início/Fim posicionados logo abaixo do player no modo horizontal (Recorte Direto)\n• Manutenção contínua do vídeo e reprodução ao alternar entre modo retrato e paisagem\n• Correção de compilação no serviço de remoção de silêncios\n\nv1.0 (2)
+    <string name="about_changelog">v1.0 (4)\n• Barra superior unificada (sem título) com Salvar em, Selecionar vídeos, modo flutuante e menu ⋮\n• Linha única abaixo do player (retrato e paisagem) com ícones [✂ (Início), ✂] espelhado (Fim), ⏱ (Tempo exato) e Gerar Vídeo\n• Contador discreto de duração do corte em tempo real e pop-up de conclusão com Abrir pasta e OK\n• Correção da exibição do vídeo em modo paisagem e rotação automática seguindo o sistema\n• Textos centralizados em todos os botões\n\nv1.0 (3)\n• Botões Marcar Início/Fim posicionados logo abaixo do player no modo horizontal (Recorte Direto)\n• Manutenção contínua do vídeo e reprodução ao alternar entre modo retrato e paisagem\n• Correção de compilação no serviço de remoção de silêncios\n\nv1.0 (2)
 • Tema azul com novos ícones vetoriais e layout compacto sem rolagem vertical ou horizontal
 • Velocidade de reprodução (0,5x até 3x) e player em tela cheia com marcação de corte em tempo real
 • Preservação da marcação de corte ao rotacionar entre paisagem e retrato
@@ -150,5 +150,12 @@ v1.0 (1)
     <string name="update_download">Abrir GitHub</string>
     <string name="update_later">Agora não</string>
     <string name="update_error">Não foi possível verificar atualizações: %1$s</string>
+        <string name="btn_generate_video">Gerar Vídeo</string>
+    <string name="exact_time_dialog_title">Digitar tempo exato</string>
+    <string name="exact_time_apply">Aplicar</string>
+    <string name="cut_duration_counter">⏱ %1$s / %2$s</string>
+    <string name="done_dialog_title">Concluído</string>
+    <string name="open_folder">Abrir pasta</string>
+    <string name="open_folder_unavailable">Não foi possível abrir o gerenciador de arquivos</string>
     <string name="ok">OK</string>
 </resources>
