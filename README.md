@@ -4,15 +4,14 @@ Aplicativo Android gratuito, offline e sem anúncios para edição rápida de v�
 
 ## Recursos
 
-- **Corte visual e em tempo real:** barra de linha do tempo com alças arrastáveis, marcação de início e fim durante o Play (inclusive em tela cheia) e digitação de tempo exato (`min:seg:frame`).
-- **Player avançado:** controle de velocidade em câmera lenta (**0,5x**, **0,75x**), normal (**1x**) e acelerado (**1,5x**, **2x**, **2,5x**, **3x**), com modo **Tela Cheia**.
-- **Crop (enquadramento) independente:** recorte a área visual do vídeo sem precisar cortar o tempo, com seleção manual sobre a prévia ou formatos predefinidos (**16:9**, **9:16**, **1:1**, **4:5**, **4:3**, **3:4**).
-- **Junção de vídeos com ordenação e prévia:** defina a sequência exata (`1º`, `2º`, `3º`…), assista antes de exportar e gere um único `.mp4`.
-- **Corte automático de silêncios:** analisa o áudio e remove pausas silenciosas automaticamente.
-- **Divisão em partes (Split):** fatie vídeos em **10s, 15s, 20s, 30s, 45s, 60s, 90s** ou tempo personalizado em **segundos ou minutos**.
-- **Pasta de salvamento personalizável:** escolha diretamente em qual pasta do dispositivo os vídeos gerados serão disponibilizados.
-- **Atualização direta:** assinatura fixa integrada para instalar novas versões por cima da anterior sem desinstalar.
-- **100% livre e privado:** sem anúncios, sem rastreadores e com processamento local. Veja nossa [Política de Privacidade](PRIVACY.md).
+- **Corte de vídeo:** recorte preciso de qualquer trecho com tempos inicial e final definidos pelo usuário.
+- **Junção de vídeos com prévia:** combine múltiplos vídeos em um único `.mp4` e assista à sequência completa no player embutido antes de exportar.
+- **Crop (enquadramento):** escolha formatos predefinidos (**Horizontal 16:9**, **Vertical 9:16**, **Quadrado 1:1**, **Retrato 4:5**, **Clássico 4:3**, **Vertical 3:4**) ou utilize o **ajuste livre** por margens percentuais.
+- **Corte automático de silêncios:** analisa a faixa de áudio do vídeo, detecta pausas silenciosas e gera automaticamente uma versão contínua apenas com os trechos com som.
+- **Divisão em partes (Split):** fatie um vídeo automaticamente em segmentos de **10s, 15s, 20s, 30s, 45s, 60s, 90s** ou com **duração personalizada**.
+- **Atualização direta:** assinatura fixa integrada ao projeto para que novas versões sejam instaladas por cima da anterior, sem necessidade de desinstalar o app.
+- **100% livre e privado:** sem anúncios, sem rastreadores, sem limites de conversão, sem assinatura e com processamento inteiramente local.
+- **Tela Sobre integrada:** acesso rápido ao repositório GitHub, envio de sugestões/erros, política de privacidade, histórico de versões e verificação de atualizações.
 
 ## Requisitos
 
@@ -21,11 +20,17 @@ Aplicativo Android gratuito, offline e sem anúncios para edição rápida de v�
 
 ## Build
 
+Para gerar o APK de release localmente:
+
 ```bash
 gradle :app:assembleRelease
 ```
 
 O APK assinado será gerado em `app/build/outputs/apk/release/`.
+
+## CI/CD
+
+O workflow `.github/workflows/build-release.yml` (**Build Corte Rapido APK**) compila e assina o APK automaticamente em pushes para `main`, Pull Requests e execuções manuais (`workflow_dispatch`), disponibilizando o arquivo como artifact (`corte-rapido-apk`) para download e publicação manual na aba **Releases**.
 
 ## Contato
 

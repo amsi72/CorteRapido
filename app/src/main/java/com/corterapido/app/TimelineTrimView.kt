@@ -25,26 +25,26 @@ class TimelineTrimView(context: Context) : View(context) {
     var onRangeChanged: ((startMs: Long, endMs: Long, fromUser: Boolean) -> Unit)? = null
 
     private val dp = resources.displayMetrics.density
-    private val trackHeight = 36f * dp
+    private val trackHeight = 34f * dp
     private val previewBarHeight = 28f * dp
     private val gapBetweenBars = 8f * dp
-    private val horizontalPadding = 14f * dp
+    private val horizontalPadding = 12f * dp
     private val topPadding = 8f * dp
     private val knobRadius = 5.5f * dp
     private val cornerRadius = 8f * dp
 
     private val outerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#788392")
+        color = Color.parseColor("#64748B")
         style = Paint.Style.FILL
     }
     private val activeTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#111923")
+        color = Color.parseColor("#0F1722")
         style = Paint.Style.FILL
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E2E8F0")
+        color = Color.parseColor("#CBD5E1")
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f * dp
+        strokeWidth = 1.6f * dp
     }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#42A5F5")
@@ -52,12 +52,12 @@ class TimelineTrimView(context: Context) : View(context) {
         strokeWidth = 2.8f * dp
     }
     private val playheadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFB300")
+        color = Color.parseColor("#90CAF9")
         style = Paint.Style.STROKE
         strokeWidth = 2f * dp
     }
     private val newVideoFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#1565C0")
+        color = Color.parseColor("#194B7A")
         style = Paint.Style.FILL
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -67,7 +67,7 @@ class TimelineTrimView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
     }
 
-    private var draggingMode = 0 // 0 = none, 1 = start, 2 = end
+    private var draggingMode = 0
 
     fun setDurationAndRange(totalMs: Long, start: Long, end: Long, notify: Boolean = false) {
         durationMs = max(1000L, totalMs)
@@ -96,7 +96,7 @@ class TimelineTrimView(context: Context) : View(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desiredHeight = (topPadding * 2 + trackHeight + gapBetweenBars + previewBarHeight + 6f * dp).toInt()
+        val desiredHeight = (topPadding * 2 + trackHeight + gapBetweenBars + previewBarHeight + 4f * dp).toInt()
         val width = MeasureSpec.getSize(widthMeasureSpec)
         setMeasuredDimension(width, resolveSize(desiredHeight, heightMeasureSpec))
     }
@@ -144,7 +144,7 @@ class TimelineTrimView(context: Context) : View(context) {
 
         val previewTop = trackBottom + gapBetweenBars
         val previewBottom = previewTop + previewBarHeight
-        val minPreviewW = 84f * dp
+        val minPreviewW = 80f * dp
         var pLeft = startX
         var pRight = endX
         if (pRight - pLeft < minPreviewW) {
@@ -157,8 +157,8 @@ class TimelineTrimView(context: Context) : View(context) {
         canvas.drawRoundRect(previewRect, cornerRadius, cornerRadius, borderPaint)
 
         val clipSec = (endMs - startMs) / 1000.0
-        val label = if (pRight - pLeft >= 135f * dp) {
-            context.getString(R.string.timeline_new_video_format, clipSec)
+        val label = if (pRight - pLeft >= 125f * dp) {
+            String.format("Novo vídeo! (%.1fs)", clipSec)
         } else {
             String.format("%.1fs", clipSec)
         }

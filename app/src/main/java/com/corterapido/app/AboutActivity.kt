@@ -43,7 +43,7 @@ class AboutActivity : AppCompatActivity() {
 
         val outerBg = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#182029"))
+            setBackgroundColor(Color.parseColor("#0F1722"))
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerBg) { view, insets ->
@@ -58,9 +58,9 @@ class AboutActivity : AppCompatActivity() {
         }
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#232D3B"))
+            setColor(Color.parseColor("#182332"))
             cornerRadius = 20.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#334155"))
+            setStroke(1.dp(), Color.parseColor("#2B4162"))
         }
 
         val cardContainer = LinearLayout(this).apply {
@@ -72,9 +72,9 @@ class AboutActivity : AppCompatActivity() {
             )
         }
 
-        // Top Bar (only title + red X close button)
+        // Top Bar (only X close button, arrow removed)
         val topBarBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1D2530"))
+            setColor(Color.parseColor("#141E2B"))
             cornerRadii = floatArrayOf(
                 20.dp().toFloat(), 20.dp().toFloat(),
                 20.dp().toFloat(), 20.dp().toFloat(),
@@ -100,7 +100,7 @@ class AboutActivity : AppCompatActivity() {
             setImageResource(R.drawable.ic_close)
             background = null
             setPadding(10.dp(), 6.dp(), 10.dp(), 6.dp())
-            contentDescription = getString(R.string.close)
+            contentDescription = getString(R.string.about_title)
             setOnClickListener { finish() }
         }
 
@@ -121,7 +121,6 @@ class AboutActivity : AppCompatActivity() {
             setPadding(22.dp(), 24.dp(), 22.dp(), 28.dp())
         }
 
-        // App Header
         val appIcon = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher_round)
             layoutParams = LinearLayout.LayoutParams(80.dp(), 80.dp()).apply {
@@ -140,7 +139,7 @@ class AboutActivity : AppCompatActivity() {
 
         val appVersion = TextView(this).apply {
             text = getString(R.string.about_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#90CAF9"))
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 26.dp())
@@ -159,6 +158,7 @@ class AboutActivity : AppCompatActivity() {
 
                 val icon = ImageView(this@AboutActivity).apply {
                     setImageResource(iconRes)
+                    imageTintList = ColorStateList.valueOf(Color.parseColor("#64B5F6"))
                     layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp()).apply {
                         marginEnd = 18.dp()
                     }
@@ -180,9 +180,8 @@ class AboutActivity : AppCompatActivity() {
 
         // Feedback / Bug
         content.addView(buildActionRow(R.drawable.ic_mail, getString(R.string.about_feedback)) {
-            val subject = getString(R.string.about_feedback_subject)
             val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
-                data = Uri.parse("mailto:$SUPPORT_EMAIL?subject=${Uri.encode(subject)}")
+                data = Uri.parse("mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Corte Rápido - Sugestão ou Erro")}")
             }
             try {
                 startActivity(mailIntent)
@@ -196,10 +195,10 @@ class AboutActivity : AppCompatActivity() {
             AlertDialog.Builder(this)
                 .setTitle(R.string.about_privacy)
                 .setMessage(R.string.about_privacy_text)
-                .setNeutralButton(R.string.about_privacy_full_link) { _, _ ->
+                .setPositiveButton(R.string.ok, null)
+                .setNeutralButton(R.string.about_privacy_full) { _, _ ->
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_URL)))
                 }
-                .setPositiveButton(R.string.ok, null)
                 .show()
         })
 
@@ -219,7 +218,7 @@ class AboutActivity : AppCompatActivity() {
             isChecked = prefs.getBoolean(KEY_AUTO_CHECK, true)
             trackTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.parseColor("#1E88E5"), Color.parseColor("#475569"))
+                intArrayOf(Color.parseColor("#1E88E5"), Color.parseColor("#3B4D63"))
             )
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
             setOnCheckedChangeListener { _, isChecked ->
@@ -235,16 +234,14 @@ class AboutActivity : AppCompatActivity() {
             checkUpdatesNow()
         })
 
-        // Divider 1
         content.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#475569"))
+            setBackgroundColor(Color.parseColor("#2B4162"))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.dp()).apply {
                 topMargin = 10.dp()
                 bottomMargin = 10.dp()
             }
         })
 
-        // Expandable Version History
         val changelogText = TextView(this).apply {
             text = getString(R.string.about_changelog)
             setTextColor(Color.parseColor("#CBD5E1"))
@@ -255,6 +252,7 @@ class AboutActivity : AppCompatActivity() {
 
         val chevron = ImageView(this).apply {
             setImageResource(R.drawable.ic_chevron_down)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#64B5F6"))
             layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp())
         }
 
@@ -279,7 +277,6 @@ class AboutActivity : AppCompatActivity() {
         content.addView(historyRow)
         content.addView(changelogText)
 
-        // Footer with '72 Logo
         val logo72 = ImageView(this).apply {
             setImageResource(R.drawable.logo_amsi72)
             layoutParams = LinearLayout.LayoutParams(74.dp(), 74.dp()).apply {
@@ -307,7 +304,7 @@ class AboutActivity : AppCompatActivity() {
         })
 
         content.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#475569"))
+            setBackgroundColor(Color.parseColor("#2B4162"))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.dp()).apply {
                 marginStart = 20.dp()
                 marginEnd = 20.dp()

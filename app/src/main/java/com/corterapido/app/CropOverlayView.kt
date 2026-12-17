@@ -93,11 +93,13 @@ class CropOverlayView(context: Context) : View(context) {
         val r = rightFrac * width
         val b = bottomFrac * height
 
+        // Dimmed outside regions
         canvas.drawRect(0f, 0f, width.toFloat(), t, scrimPaint)
         canvas.drawRect(0f, b, width.toFloat(), height.toFloat(), scrimPaint)
         canvas.drawRect(0f, t, l, b, scrimPaint)
         canvas.drawRect(r, t, width.toFloat(), b, scrimPaint)
 
+        // Rule of thirds grid
         val thirdW = (r - l) / 3f
         val thirdH = (b - t) / 3f
         canvas.drawLine(l + thirdW, t, l + thirdW, b, gridPaint)
@@ -105,8 +107,10 @@ class CropOverlayView(context: Context) : View(context) {
         canvas.drawLine(l, t + thirdH, r, t + thirdH, gridPaint)
         canvas.drawLine(l, t + thirdH * 2f, r, t + thirdH * 2f, gridPaint)
 
+        // Border
         canvas.drawRect(l, t, r, b, borderPaint)
 
+        // Corner handles
         val radius = 7f * dp
         canvas.drawCircle(l, t, radius, cornerPaint)
         canvas.drawCircle(r, t, radius, cornerPaint)
