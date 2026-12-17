@@ -25,31 +25,31 @@ class TimelineTrimView(context: Context) : View(context) {
     var onRangeChanged: ((startMs: Long, endMs: Long, fromUser: Boolean) -> Unit)? = null
 
     private val dp = resources.displayMetrics.density
-    private val trackHeight = 46f * dp
-    private val previewBarHeight = 36f * dp
-    private val gapBetweenBars = 12f * dp
-    private val horizontalPadding = 16f * dp
-    private val topPadding = 10f * dp
-    private val knobRadius = 6.5f * dp
-    private val cornerRadius = 10f * dp
+    private val trackHeight = 36f * dp
+    private val previewBarHeight = 28f * dp
+    private val gapBetweenBars = 8f * dp
+    private val horizontalPadding = 14f * dp
+    private val topPadding = 8f * dp
+    private val knobRadius = 5.5f * dp
+    private val cornerRadius = 8f * dp
 
     private val outerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#8A8F99")
+        color = Color.parseColor("#788392")
         style = Paint.Style.FILL
     }
     private val activeTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#13171C")
+        color = Color.parseColor("#111923")
         style = Paint.Style.FILL
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E2E8F0")
         style = Paint.Style.STROKE
-        strokeWidth = 2f * dp
+        strokeWidth = 1.8f * dp
     }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#00BCD4")
+        color = Color.parseColor("#42A5F5")
         style = Paint.Style.FILL
-        strokeWidth = 3f * dp
+        strokeWidth = 2.8f * dp
     }
     private val playheadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFB300")
@@ -57,12 +57,12 @@ class TimelineTrimView(context: Context) : View(context) {
         strokeWidth = 2f * dp
     }
     private val newVideoFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#2E6166")
+        color = Color.parseColor("#1565C0")
         style = Paint.Style.FILL
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 13.5f * dp
+        textSize = 12f * dp
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
@@ -96,7 +96,7 @@ class TimelineTrimView(context: Context) : View(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desiredHeight = (topPadding * 2 + trackHeight + gapBetweenBars + previewBarHeight + 8f * dp).toInt()
+        val desiredHeight = (topPadding * 2 + trackHeight + gapBetweenBars + previewBarHeight + 6f * dp).toInt()
         val width = MeasureSpec.getSize(widthMeasureSpec)
         setMeasuredDimension(width, resolveSize(desiredHeight, heightMeasureSpec))
     }
@@ -124,32 +124,24 @@ class TimelineTrimView(context: Context) : View(context) {
         val startX = msToX(startMs)
         val endX = msToX(endMs)
 
-        // Full bar background (dimmed outside regions)
         val trackRect = RectF(left, trackTop, right, trackBottom)
         canvas.drawRoundRect(trackRect, cornerRadius, cornerRadius, outerTrackPaint)
 
-        // Active middle region
         val activeRect = RectF(startX, trackTop, endX, trackBottom)
         canvas.drawRect(activeRect, activeTrackPaint)
-
-        // Outer border
         canvas.drawRoundRect(trackRect, cornerRadius, cornerRadius, borderPaint)
 
-        // Playhead indicator
         val playX = msToX(playheadMs)
         canvas.drawLine(playX, trackTop + 2f * dp, playX, trackBottom - 2f * dp, playheadPaint)
 
-        // Start handle (cyan line + top & bottom knobs)
         canvas.drawLine(startX, trackTop, startX, trackBottom, handlePaint)
         canvas.drawCircle(startX, trackTop, knobRadius, handlePaint)
         canvas.drawCircle(startX, trackBottom, knobRadius, handlePaint)
 
-        // End handle (cyan line + top & bottom knobs)
         canvas.drawLine(endX, trackTop, endX, trackBottom, handlePaint)
         canvas.drawCircle(endX, trackTop, knobRadius, handlePaint)
         canvas.drawCircle(endX, trackBottom, knobRadius, handlePaint)
 
-        // Bottom "Novo vídeo!" preview bar aligned with [startX..endX]
         val previewTop = trackBottom + gapBetweenBars
         val previewBottom = previewTop + previewBarHeight
         val minPreviewW = 84f * dp
@@ -166,7 +158,7 @@ class TimelineTrimView(context: Context) : View(context) {
 
         val clipSec = (endMs - startMs) / 1000.0
         val label = if (pRight - pLeft >= 135f * dp) {
-            String.format("Novo vídeo! (%.1fs)", clipSec)
+            context.getString(R.string.timeline_new_video_format, clipSec)
         } else {
             String.format("%.1fs", clipSec)
         }

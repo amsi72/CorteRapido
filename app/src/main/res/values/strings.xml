@@ -2,29 +2,44 @@
 <resources>
     <string name="app_name">Corte Rápido</string>
     <string name="about_title">Sobre</string>
+    <string name="close">Fechar</string>
     <string name="select_videos">Selecionar vídeos</string>
-    <string name="choose_folder">Pasta de destino</string>
-    <string name="folder_label">Destino: %1$s</string>
+    <string name="save_location_short">Salvar em</string>
+    <string name="choose_folder">Local de salvamento</string>
+    <string name="folder_label">Salvar em: %1$s</string>
     <string name="folder_default_name">Movies (padrão)</string>
     <string name="folder_custom_name">Pasta selecionada</string>
-    <string name="folder_updated">Pasta de destino definida: %1$s</string>
+    <string name="folder_updated">Local de salvamento definido: %1$s</string>
+    <string name="video_fallback_name">Vídeo %1$d</string>
 
     <string name="preview_title">Prévia</string>
     <string name="preview_empty">Selecione um ou mais vídeos para começar</string>
+    <string name="speed_slow">Lento</string>
+    <string name="speed_normal">Normal</string>
+    <string name="fullscreen_open">Tela cheia</string>
+    <string name="fullscreen_exit">Sair da tela cheia</string>
+    <string name="fullscreen_done">Concluir</string>
+    <string name="fs_range_label">Corte: %1$s → %2$s</string>
+    <string name="timeline_new_video_format">Novo vídeo! (%.1fs)</string>
 
     <string name="edit_mode_dialog_title">Escolha o modo de edição</string>
     <string name="edit_mode_change">Modo: %1$s</string>
     <string name="cancel">Cancelar</string>
 
     <string name="mode_trim_title">Recorte Direto</string>
+    <string name="mode_trim_short">Cortar</string>
     <string name="mode_trim_desc">Mantém o trecho escolhido na barra visual ou por tempo exato</string>
     <string name="mode_crop_title">Enquadrar (Crop)</string>
+    <string name="mode_crop_short">Crop</string>
     <string name="mode_crop_desc">Recorta a área visual do vídeo sem precisar cortar o tempo</string>
     <string name="mode_merge_title">Unir Vídeos</string>
+    <string name="mode_merge_short">Unir</string>
     <string name="mode_merge_desc">Combina vários clipes na sequência exata que você definir</string>
     <string name="mode_silence_title">Limpar Silêncios</string>
+    <string name="mode_silence_short">Silêncio</string>
     <string name="mode_silence_desc">Detecta e remove pausas silenciosas automaticamente</string>
     <string name="mode_split_title">Fatiar em Partes</string>
+    <string name="mode_split_short">Dividir</string>
     <string name="mode_split_desc">Divide o vídeo em blocos de 10s a 90s ou tempo livre</string>
 
     <string name="section_crop">Enquadramento (Crop)</string>
@@ -36,7 +51,7 @@
     <string name="crop_4_3">Clássico (4:3)</string>
     <string name="crop_3_4">Vertical clássico (3:4)</string>
     <string name="crop_free">Ajuste livre (manual)</string>
-    <string name="crop_drag_hint">Arraste o retângulo ciano sobre a prévia para selecionar a área exata</string>
+    <string name="crop_drag_hint">Arraste o retângulo azul sobre a prévia para selecionar a área exata</string>
     <string name="crop_left_hint">Esq (%)</string>
     <string name="crop_right_hint">Dir (%)</string>
     <string name="crop_top_hint">Topo (%)</string>
@@ -71,8 +86,10 @@
     <string name="status_silence_done">Silêncios removidos: %1$s</string>
 
     <string name="section_split">Dividir vídeo em partes</string>
-    <string name="split_custom_option">Personalizado (s)</string>
-    <string name="split_custom_hint">Tempo por parte (s)</string>
+    <string name="split_custom_option">Personalizado</string>
+    <string name="split_custom_hint">Tempo por parte</string>
+    <string name="split_unit_seconds">Segundos</string>
+    <string name="split_unit_minutes">Minutos</string>
     <string name="split_video_btn">Dividir primeiro vídeo em partes</string>
     <string name="status_splitting">Dividindo vídeo…</string>
     <string name="status_split_progress">Dividindo parte %1$d/%2$d (%3$d%%)</string>
@@ -91,7 +108,7 @@
     <string name="toast_choose_video">Escolha um vídeo primeiro</string>
     <string name="toast_choose_two">Selecione pelo menos 2 vídeos</string>
     <string name="toast_invalid_time">Informe tempos válidos (fim maior que início)</string>
-    <string name="toast_invalid_split">Informe uma duração válida maior que 0 segundos</string>
+    <string name="toast_invalid_split">Informe uma duração válida maior que 0</string>
     <string name="toast_saved">Salvo em: %1$s</string>
     <string name="toast_marked_start">Início marcado em %1$s</string>
     <string name="toast_marked_end">Fim marcado em %1$s</string>
@@ -99,7 +116,9 @@
     <string name="about_version">Versão %1$s (%2$d)</string>
     <string name="about_github">GitHub</string>
     <string name="about_feedback">Enviar sugestão ou erro</string>
+    <string name="about_feedback_subject">Corte Rápido - Sugestão ou Erro</string>
     <string name="about_privacy">Política de privacidade</string>
+    <string name="about_privacy_full_link">Política completa (GitHub)</string>
     <string name="about_auto_check">Verificação automática</string>
     <string name="about_check_update">Verificar atualização</string>
     <string name="about_version_history">Histórico de Versões</string>
@@ -107,18 +126,8 @@
     <string name="about_author">AMSI72</string>
     <string name="about_copyright">© 2026 Amsi72.</string>
     <string name="about_rights">Todos os direitos reservados.</string>
-    <string name="about_privacy_text">O Corte Rápido processa todos os seus vídeos 100%% localmente no dispositivo.
-
-• Nenhum vídeo ou dado pessoal é enviado para servidores externos.
-• Não há anúncios, rastreadores, SDKs de analytics ou coleta de telemetria.
-• A conexão com a internet é usada apenas quando você verifica atualizações no GitHub Releases.</string>
-    <string name="about_changelog">v1.0 (1)
-• Lançamento inicial do Corte Rápido
-• Corte visual na linha do tempo, marcação durante o play e tempo exato (min:seg:frame)
-• Crop independente com seleção manual na prévia e formatos predefinidos
-• Junção de múltiplos vídeos com ordenação e prévia embutida
-• Corte automático de silêncios e divisão em partes (10s a 90s ou personalizado)
-• Escolha da pasta de destino e atualização direta sem desinstalar</string>
+    <string name="about_privacy_text">O Corte Rápido processa todos os seus vídeos 100% localmente no dispositivo.\n\n• Nenhum vídeo ou dado pessoal é enviado para servidores externos.\n• Não há anúncios, rastreadores, SDKs de analytics ou coleta de telemetria.\n• A conexão com a internet é usada apenas quando você verifica atualizações no GitHub Releases.</string>
+    <string name="about_changelog">v1.0 (2)\n• Divisão personalizada com escolha de segundos ou minutos\n• Tema azul e novos ícones vetoriais\n• Velocidade do player (0,5x a 3x) e modo Tela Cheia com marcação durante o Play\n• Layout compacto com todas as funções visíveis sem rolagem\n• Correção do repositório GitHub (CorteRapido) e Política de Privacidade completa\n\nv1.0 (1)\n• Lançamento inicial do Corte Rápido</string>
     <string name="update_checking">Verificando atualizações…</string>
     <string name="update_up_to_date">Você já está usando a versão mais recente (%1$s).</string>
     <string name="update_available_title">Nova versão disponível: %1$s</string>

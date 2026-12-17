@@ -14,8 +14,8 @@ sealed class UpdateCheckResult {
 
 object UpdateChecker {
 
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/amsi72/corte-rapido/releases/latest"
-    private const val RELEASES_PAGE = "https://github.com/amsi72/corte-rapido/releases"
+    private const val LATEST_RELEASE_API = "https://api.github.com/repos/amsi72/CorteRapido/releases/latest"
+    private const val RELEASES_PAGE = "https://github.com/amsi72/CorteRapido/releases"
 
     suspend fun checkForUpdates(currentVersion: String): UpdateCheckResult = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null

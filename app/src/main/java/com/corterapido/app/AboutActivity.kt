@@ -29,7 +29,8 @@ class AboutActivity : AppCompatActivity() {
     companion object {
         const val PREFS_NAME = "corte_rapido_prefs"
         const val KEY_AUTO_CHECK = "auto_check_updates"
-        private const val GITHUB_URL = "https://github.com/amsi72/corte-rapido"
+        private const val GITHUB_URL = "https://github.com/amsi72/CorteRapido"
+        private const val PRIVACY_URL = "https://github.com/amsi72/CorteRapido/blob/main/PRIVACY.md"
         private const val SUPPORT_EMAIL = "amsi72@111072.xyz"
     }
 
@@ -71,7 +72,7 @@ class AboutActivity : AppCompatActivity() {
             )
         }
 
-        // Top Bar
+        // Top Bar (only title + red X close button)
         val topBarBg = GradientDrawable().apply {
             setColor(Color.parseColor("#1D2530"))
             cornerRadii = floatArrayOf(
@@ -95,24 +96,15 @@ class AboutActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val backBtn = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_back)
-            background = null
-            setPadding(10.dp(), 6.dp(), 10.dp(), 6.dp())
-            contentDescription = getString(R.string.about_title)
-            setOnClickListener { finish() }
-        }
-
         val closeBtn = ImageButton(this).apply {
             setImageResource(R.drawable.ic_close)
             background = null
             setPadding(10.dp(), 6.dp(), 10.dp(), 6.dp())
-            contentDescription = getString(R.string.about_title)
+            contentDescription = getString(R.string.close)
             setOnClickListener { finish() }
         }
 
         topBar.addView(titleView)
-        topBar.addView(backBtn)
         topBar.addView(closeBtn)
         cardContainer.addView(topBar)
 
@@ -188,8 +180,9 @@ class AboutActivity : AppCompatActivity() {
 
         // Feedback / Bug
         content.addView(buildActionRow(R.drawable.ic_mail, getString(R.string.about_feedback)) {
+            val subject = getString(R.string.about_feedback_subject)
             val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
-                data = Uri.parse("mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Corte Rápido - Sugestão ou Erro")}")
+                data = Uri.parse("mailto:$SUPPORT_EMAIL?subject=${Uri.encode(subject)}")
             }
             try {
                 startActivity(mailIntent)
@@ -198,11 +191,14 @@ class AboutActivity : AppCompatActivity() {
             }
         })
 
-        // Privacy Policy
+        // Privacy Policy (summary + OK + full page link on GitHub)
         content.addView(buildActionRow(R.drawable.ic_privacy, getString(R.string.about_privacy)) {
             AlertDialog.Builder(this)
                 .setTitle(R.string.about_privacy)
                 .setMessage(R.string.about_privacy_text)
+                .setNeutralButton(R.string.about_privacy_full_link) { _, _ ->
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_URL)))
+                }
                 .setPositiveButton(R.string.ok, null)
                 .show()
         })
@@ -223,7 +219,7 @@ class AboutActivity : AppCompatActivity() {
             isChecked = prefs.getBoolean(KEY_AUTO_CHECK, true)
             trackTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.parseColor("#E5A93B"), Color.parseColor("#475569"))
+                intArrayOf(Color.parseColor("#1E88E5"), Color.parseColor("#475569"))
             )
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
             setOnCheckedChangeListener { _, isChecked ->
