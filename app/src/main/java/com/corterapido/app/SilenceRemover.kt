@@ -31,6 +31,21 @@ import kotlin.math.sqrt
 
 class SilenceRemover(private val context: Context) {
 
+    companion object {
+        fun resolveEffectiveRange(
+            durationMs: Long,
+            rangeStartMs: Long,
+            rangeEndMs: Long?
+        ): Pair<Long, Long> {
+            if (durationMs <= 0L) return 0L to 0L
+            val hasCustomEnd = rangeEndMs != null && rangeEndMs > 0L
+            if (!hasCustomEnd && rangeStartMs <= 0L) return 0L to durationMs
+            val effectiveStart = if (rangeStartMs >= durationMs) 0L else rangeStartMs.coerceAtLeast(0L)
+            val effectiveEnd = if (hasCustomEnd) rangeEndMs!!.coerceAtMost(durationMs) else durationMs
+            return if (effectiveEnd > effectiveStart) effectiveStart to effectiveEnd else 0L to durationMs
+        }
+    }
+
     @OptIn(UnstableApi::class)
     suspend fun removeSilence(
         inputUri: Uri,
@@ -38,6 +53,8 @@ class SilenceRemover(private val context: Context) {
         thresholdDb: Double = -35.0,
         minSilenceMs: Long = 500L,
         paddingMs: Long = 120L,
+        rangeStartMs: Long = 0L,
+        rangeEndMs: Long? = null,
         cropConfig: CropConfig? = null,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
@@ -47,9 +64,12 @@ class SilenceRemover(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException("Não foi possível ler a duração do vídeo."))
             }
 
-            val segments = detectNonSilentSegments(
+            val (safeStart, safeEnd) = resolveEffectiveRange(durationMs, rangeStartMs, rangeEndMs)
+            val segments = detectNonSilentSegmentsInRange(
                 uri = inputUri,
                 durationMs = durationMs,
+                rangeStartMs = safeStart,
+                rangeEndMs = safeEnd,
                 thresholdDb = thresholdDb,
                 minSilenceMs = minSilenceMs,
                 paddingMs = paddingMs
@@ -60,16 +80,16 @@ class SilenceRemover(private val context: Context) {
             }
 
             val cropEffect = cropConfig?.toMedia3Crop(context, inputUri)
-            val editedItems = segments.map { (startMs, endMs) ->
-                val clipConfig = MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(startMs)
-                    .setEndPositionMs(endMs)
-                    .build()
-                val mediaItem = MediaItem.Builder()
-                    .setUri(inputUri)
-                    .setClippingConfiguration(clipConfig)
-                    .build()
-                val builder = EditedMediaItem.Builder(mediaItem)
+            val editedItems = segments.map { (segStart, segEnd) ->
+                val mediaBuilder = MediaItem.Builder().setUri(inputUri)
+                if (segStart > 0L || segEnd < durationMs) {
+                    val clipConfig = MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(segStart)
+                        .setEndPositionMs(segEnd)
+                        .build()
+                    mediaBuilder.setClippingConfiguration(clipConfig)
+                }
+                val builder = EditedMediaItem.Builder(mediaBuilder.build())
                 if (cropEffect != null) {
                     builder.setEffects(Effects(emptyList(), listOf(cropEffect)))
                 }
@@ -131,13 +151,18 @@ class SilenceRemover(private val context: Context) {
         }
     }
 
-    private fun detectNonSilentSegments(
+    fun detectNonSilentSegmentsInRange(
         uri: Uri,
         durationMs: Long,
-        thresholdDb: Double,
-        minSilenceMs: Long,
-        paddingMs: Long
+        rangeStartMs: Long = 0L,
+        rangeEndMs: Long? = null,
+        thresholdDb: Double = -35.0,
+        minSilenceMs: Long = 500L,
+        paddingMs: Long = 120L
     ): List<Pair<Long, Long>> {
+        val (safeStart, safeEnd) = resolveEffectiveRange(durationMs, rangeStartMs, rangeEndMs)
+        if (safeEnd <= safeStart) return emptyList()
+
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         val loudWindows = mutableListOf<Pair<Long, Long>>()
@@ -158,11 +183,15 @@ class SilenceRemover(private val context: Context) {
             }
 
             if (audioTrackIndex == -1 || audioFormat == null) {
-                return listOf(0L to durationMs)
+                return listOf(safeStart to safeEnd)
             }
 
             extractor.selectTrack(audioTrackIndex)
-            val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return listOf(0L to durationMs)
+            if (safeStart > 0L) {
+                extractor.seekTo(safeStart * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+
+            val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return listOf(safeStart to safeEnd)
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(audioFormat, null, null, 0)
             codec.start()
@@ -172,6 +201,7 @@ class SilenceRemover(private val context: Context) {
             var outputDone = false
             var sampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channelCount = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val stopReadUs = (safeEnd + 500L) * 1000L
 
             while (!outputDone) {
                 if (!inputDone) {
@@ -180,11 +210,12 @@ class SilenceRemover(private val context: Context) {
                         val inputBuffer = codec.getInputBuffer(inputIndex)
                         if (inputBuffer != null) {
                             val sampleSize = extractor.readSampleData(inputBuffer, 0)
-                            if (sampleSize < 0) {
+                            val sampleTimeUs = extractor.sampleTime
+                            if (sampleSize < 0 || (sampleTimeUs > stopReadUs)) {
                                 codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                codec.queueInputBuffer(inputIndex, 0, sampleSize, extractor.sampleTime, 0)
+                                codec.queueInputBuffer(inputIndex, 0, sampleSize, sampleTimeUs, 0)
                                 extractor.advance()
                             }
                         }
@@ -217,12 +248,13 @@ class SilenceRemover(private val context: Context) {
                                 }
                                 val rms = sqrt(sumSq / sampleCount)
                                 val db = if (rms > 1.0) 20.0 * log10(rms / 32768.0) else -96.0
-                                val startMs = bufferInfo.presentationTimeUs / 1000L
+                                val rawStartMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
                                 val frames = sampleCount.toDouble() / max(1, channelCount)
                                 val chunkMs = ((frames / max(1, sampleRate)) * 1000.0).toLong().coerceAtLeast(20L)
-                                val endMs = min(durationMs, startMs + chunkMs)
-                                if (db >= thresholdDb && endMs > startMs) {
-                                    loudWindows.add(startMs to endMs)
+                                val winStart = max(safeStart, rawStartMs)
+                                val winEnd = min(safeEnd, rawStartMs + chunkMs)
+                                if (db >= thresholdDb && winEnd > winStart) {
+                                    loudWindows.add(winStart to winEnd)
                                 }
                             }
                         }
@@ -244,14 +276,13 @@ class SilenceRemover(private val context: Context) {
 
         if (loudWindows.isEmpty()) return emptyList()
 
-        // Merge windows separated by less than minSilenceMs and apply padding
         val merged = mutableListOf<Pair<Long, Long>>()
-        var curStart = max(0L, loudWindows[0].first - paddingMs)
-        var curEnd = min(durationMs, loudWindows[0].second + paddingMs)
+        var curStart = max(safeStart, loudWindows[0].first - paddingMs)
+        var curEnd = min(safeEnd, loudWindows[0].second + paddingMs)
 
         for (i in 1 until loudWindows.size) {
-            val nextStart = max(0L, loudWindows[i].first - paddingMs)
-            val nextEnd = min(durationMs, loudWindows[i].second + paddingMs)
+            val nextStart = max(safeStart, loudWindows[i].first - paddingMs)
+            val nextEnd = min(safeEnd, loudWindows[i].second + paddingMs)
             if (nextStart - curEnd <= minSilenceMs) {
                 curEnd = max(curEnd, nextEnd)
             } else {
@@ -269,7 +300,7 @@ class SilenceRemover(private val context: Context) {
         return merged
     }
 
-    private fun readDurationMs(uri: Uri): Long {
+    fun readDurationMs(uri: Uri): Long {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)

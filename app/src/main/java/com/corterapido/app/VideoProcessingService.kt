@@ -31,6 +31,7 @@ class VideoProcessingService : Service() {
 
         const val EXTRA_URI = "extra_uri"
         const val EXTRA_URIS = "extra_uris"
+        const val EXTRA_APPLY_TIME = "extra_apply_time"
         const val EXTRA_START_MS = "extra_start_ms"
         const val EXTRA_END_MS = "extra_end_ms"
         const val EXTRA_CROP_PRESET = "extra_crop_preset"
@@ -38,6 +39,7 @@ class VideoProcessingService : Service() {
         const val EXTRA_CROP_RIGHT = "extra_crop_right"
         const val EXTRA_CROP_TOP = "extra_crop_top"
         const val EXTRA_CROP_BOTTOM = "extra_crop_bottom"
+        const val EXTRA_REMOVE_SILENCE = "extra_remove_silence"
         const val EXTRA_SPLIT_SECONDS = "extra_split_seconds"
 
         private const val CHANNEL_ID = "corte_rapido_processing"
@@ -93,10 +95,29 @@ class VideoProcessingService : Service() {
         serviceScope.launch {
             try {
                 when (intent.action) {
-                    ACTION_TRIM -> runTrim(intent)
-                    ACTION_CROP -> runCrop(intent)
+                    ACTION_TRIM -> runSingleVideo(
+                        intent = intent,
+                        prefix = "corte",
+                        startMsgRes = R.string.status_trimming,
+                        progressMsgRes = R.string.status_trim_progress,
+                        doneMsgRes = R.string.status_trim_done
+                    )
+                    ACTION_CROP -> runSingleVideo(
+                        intent = intent,
+                        prefix = "crop",
+                        startMsgRes = R.string.status_cropping,
+                        progressMsgRes = R.string.status_crop_progress,
+                        doneMsgRes = R.string.status_crop_done
+                    )
+                    ACTION_SILENCE -> runSingleVideo(
+                        intent = intent,
+                        prefix = "sem_silencio",
+                        startMsgRes = R.string.status_analyzing_audio,
+                        progressMsgRes = R.string.status_silence_progress,
+                        doneMsgRes = R.string.status_silence_done,
+                        forceSilence = true
+                    )
                     ACTION_MERGE -> runMerge(intent)
-                    ACTION_SILENCE -> runSilence(intent)
                     ACTION_SPLIT -> runSplit(intent)
                 }
             } finally {
@@ -110,57 +131,121 @@ class VideoProcessingService : Service() {
         return START_NOT_STICKY
     }
 
-    private suspend fun runTrim(intent: Intent) {
-        val uri = Uri.parse(intent.getStringExtra(EXTRA_URI) ?: return)
-        val startMs = intent.getLongExtra(EXTRA_START_MS, 0L)
-        val endMs = intent.getLongExtra(EXTRA_END_MS, 0L)
-        val fileName = "corte_${System.currentTimeMillis()}.mp4"
-        val workFile = StorageHelper.prepareWorkFile(this, fileName)
-
-        notifyListeners(getString(R.string.status_trimming))
-        val trimmer = VideoTrimmer(this)
-        val result = trimmer.trim(uri, startMs, endMs, workFile.absolutePath, null) { progress ->
-            val msg = getString(R.string.status_trim_progress, progress)
-            updateNotification(msg, progress)
-            notifyListeners(msg)
-        }
-        val finalResult = result.fold(
-            onSuccess = { StorageHelper.finalizeFile(this, workFile, fileName) },
-            onFailure = { Result.failure(it) }
-        )
-        finalResult.onSuccess { saved ->
-            notifyListeners(getString(R.string.status_trim_done, saved), true, saved)
-        }.onFailure { err ->
-            notifyListeners(getString(R.string.status_failed, err.localizedMessage ?: err.toString()), true, null)
-        }
-    }
-
-    private suspend fun runCrop(intent: Intent) {
-        val uri = Uri.parse(intent.getStringExtra(EXTRA_URI) ?: return)
-        val presetIdx = intent.getIntExtra(EXTRA_CROP_PRESET, 0)
-        val crop = CropConfig(
-            preset = CropPreset.entries.getOrElse(presetIdx) { CropPreset.FREE },
+    private fun extractCropConfig(intent: Intent): CropConfig? {
+        if (!intent.hasExtra(EXTRA_CROP_PRESET)) return null
+        val presetIdx = intent.getIntExtra(EXTRA_CROP_PRESET, CropPreset.ORIGINAL.ordinal)
+        val preset = CropPreset.entries.getOrElse(presetIdx) { CropPreset.ORIGINAL }
+        val cfg = CropConfig(
+            preset = preset,
             leftPercent = intent.getFloatExtra(EXTRA_CROP_LEFT, 0f),
             rightPercent = intent.getFloatExtra(EXTRA_CROP_RIGHT, 100f),
             topPercent = intent.getFloatExtra(EXTRA_CROP_TOP, 0f),
             bottomPercent = intent.getFloatExtra(EXTRA_CROP_BOTTOM, 100f)
         )
-        val fileName = "crop_${System.currentTimeMillis()}.mp4"
+        return if (cfg.isActive()) cfg else null
+    }
+
+    private fun extractTimeRange(intent: Intent): Pair<Long, Long?> {
+        if (!intent.getBooleanExtra(EXTRA_APPLY_TIME, false)) return 0L to null
+        val startMs = intent.getLongExtra(EXTRA_START_MS, 0L).coerceAtLeast(0L)
+        val endMs = intent.getLongExtra(EXTRA_END_MS, 0L)
+        return if (endMs > startMs) startMs to endMs else startMs to null
+    }
+
+    private suspend fun runSingleVideo(
+        intent: Intent,
+        prefix: String,
+        startMsgRes: Int,
+        progressMsgRes: Int,
+        doneMsgRes: Int,
+        forceSilence: Boolean = false
+    ) {
+        val uri = Uri.parse(intent.getStringExtra(EXTRA_URI) ?: return)
+        val (startMs, endMs) = extractTimeRange(intent)
+        val hasTimeFilter = startMs > 0L || endMs != null
+        val crop = extractCropConfig(intent)
+        val removeSilence = forceSilence || intent.getBooleanExtra(EXTRA_REMOVE_SILENCE, false)
+
+        val fileName = "${prefix}_${System.currentTimeMillis()}.mp4"
         val workFile = StorageHelper.prepareWorkFile(this, fileName)
 
-        notifyListeners(getString(R.string.status_cropping))
-        val cropper = VideoCropper(this)
-        val result = cropper.crop(uri, workFile.absolutePath, crop) { progress ->
-            val msg = getString(R.string.status_crop_progress, progress)
+        notifyListeners(getString(startMsgRes))
+        val onProgress: (Int) -> Unit = { progress ->
+            val msg = getString(progressMsgRes, progress)
             updateNotification(msg, progress)
             notifyListeners(msg)
         }
+
+        val result = when {
+            removeSilence -> {
+                val remover = SilenceRemover(this)
+                remover.removeSilence(
+                    inputUri = uri,
+                    outputPath = workFile.absolutePath,
+                    rangeStartMs = startMs,
+                    rangeEndMs = endMs,
+                    cropConfig = crop,
+                    onProgress = onProgress
+                )
+            }
+            hasTimeFilter -> {
+                val silenceRemover = SilenceRemover(this)
+                val durationMs = silenceRemover.readDurationMs(uri)
+                if (durationMs <= 0L) {
+                    Result.failure(IllegalStateException("Não foi possível ler a duração do vídeo."))
+                } else {
+                    val (safeStart, safeEnd) = SilenceRemover.resolveEffectiveRange(durationMs, startMs, endMs)
+                    val trimmer = VideoTrimmer(this)
+                    trimmer.trim(
+                        inputUri = uri,
+                        startMs = safeStart,
+                        endMs = safeEnd,
+                        outputPath = workFile.absolutePath,
+                        cropConfig = crop,
+                        onProgress = onProgress
+                    )
+                }
+            }
+            crop != null -> {
+                val cropper = VideoCropper(this)
+                cropper.crop(
+                    inputUri = uri,
+                    outputPath = workFile.absolutePath,
+                    cropConfig = crop,
+                    onProgress = onProgress
+                )
+            }
+            else -> {
+                val silenceRemover = SilenceRemover(this)
+                val durationMs = silenceRemover.readDurationMs(uri)
+                if (durationMs <= 0L) {
+                    Result.failure(IllegalStateException("Não foi possível ler a duração do vídeo."))
+                } else {
+                    val trimmer = VideoTrimmer(this)
+                    trimmer.trim(
+                        inputUri = uri,
+                        startMs = 0L,
+                        endMs = durationMs,
+                        outputPath = workFile.absolutePath,
+                        cropConfig = null,
+                        onProgress = onProgress
+                    )
+                }
+            }
+        }
+
         val finalResult = result.fold(
             onSuccess = { StorageHelper.finalizeFile(this, workFile, fileName) },
-            onFailure = { Result.failure(it) }
+            onFailure = { err ->
+                try {
+                    if (workFile.exists()) workFile.delete()
+                } catch (_: Exception) {
+                }
+                Result.failure(err)
+            }
         )
         finalResult.onSuccess { saved ->
-            notifyListeners(getString(R.string.status_crop_done, saved), true, saved)
+            notifyListeners(getString(doneMsgRes, saved), true, saved)
         }.onFailure { err ->
             notifyListeners(getString(R.string.status_failed, err.localizedMessage ?: err.toString()), true, null)
         }
@@ -169,19 +254,37 @@ class VideoProcessingService : Service() {
     private suspend fun runMerge(intent: Intent) {
         val uriStrings = intent.getStringArrayListExtra(EXTRA_URIS) ?: return
         val uris = uriStrings.map { Uri.parse(it) }
+        val (startMs, endMs) = extractTimeRange(intent)
+        val crop = extractCropConfig(intent)
+        val removeSilence = intent.getBooleanExtra(EXTRA_REMOVE_SILENCE, false)
+
         val fileName = "juncao_${System.currentTimeMillis()}.mp4"
         val workFile = StorageHelper.prepareWorkFile(this, fileName)
 
         notifyListeners(getString(R.string.status_merging))
         val merger = VideoMerger(this)
-        val result = merger.merge(uris, workFile.absolutePath, null) { progress ->
-            val msg = getString(R.string.status_merge_progress, progress)
-            updateNotification(msg, progress)
-            notifyListeners(msg)
-        }
+        val result = merger.merge(
+            inputUris = uris,
+            outputPath = workFile.absolutePath,
+            rangeStartMs = startMs,
+            rangeEndMs = endMs,
+            removeSilence = removeSilence,
+            cropConfig = crop,
+            onProgress = { progress ->
+                val msg = getString(R.string.status_merge_progress, progress)
+                updateNotification(msg, progress)
+                notifyListeners(msg)
+            }
+        )
         val finalResult = result.fold(
             onSuccess = { StorageHelper.finalizeFile(this, workFile, fileName) },
-            onFailure = { Result.failure(it) }
+            onFailure = { err ->
+                try {
+                    if (workFile.exists()) workFile.delete()
+                } catch (_: Exception) {
+                }
+                Result.failure(err)
+            }
         )
         finalResult.onSuccess { saved ->
             notifyListeners(getString(R.string.status_merge_done, saved), true, saved)
@@ -190,46 +293,32 @@ class VideoProcessingService : Service() {
         }
     }
 
-    private suspend fun runSilence(intent: Intent) {
-        val uri = Uri.parse(intent.getStringExtra(EXTRA_URI) ?: return)
-        val fileName = "sem_silencio_${System.currentTimeMillis()}.mp4"
-        val workFile = StorageHelper.prepareWorkFile(this, fileName)
-
-        notifyListeners(getString(R.string.status_analyzing_audio))
-        val remover = SilenceRemover(this)
-        val result = remover.removeSilence(
-            inputUri = uri,
-            outputPath = workFile.absolutePath,
-            cropConfig = null,
-            onProgress = { progress ->
-            val msg = getString(R.string.status_silence_progress, progress)
-            updateNotification(msg, progress)
-            notifyListeners(msg)
-        })
-        val finalResult = result.fold(
-            onSuccess = { StorageHelper.finalizeFile(this, workFile, fileName) },
-            onFailure = { Result.failure(it) }
-        )
-        finalResult.onSuccess { saved ->
-            notifyListeners(getString(R.string.status_silence_done, saved), true, saved)
-        }.onFailure { err ->
-            notifyListeners(getString(R.string.status_failed, err.localizedMessage ?: err.toString()), true, null)
-        }
-    }
-
     private suspend fun runSplit(intent: Intent) {
         val uri = Uri.parse(intent.getStringExtra(EXTRA_URI) ?: return)
         val durationSec = intent.getIntExtra(EXTRA_SPLIT_SECONDS, 30)
+        val (startMs, endMs) = extractTimeRange(intent)
+        val crop = extractCropConfig(intent)
+        val removeSilence = intent.getBooleanExtra(EXTRA_REMOVE_SILENCE, false)
+
         val hasCustomFolder = StorageHelper.getOutputFolderUri(this) != null
         val workDir = if (hasCustomFolder) File(cacheDir, "split_${System.currentTimeMillis()}") else StorageHelper.getDefaultMoviesDir(this)
 
         notifyListeners(getString(R.string.status_splitting))
         val splitter = VideoSplitter(this)
-        val result = splitter.split(uri, durationSec, workDir, null) { part, total, overall ->
-            val msg = getString(R.string.status_split_progress, part, total, overall)
-            updateNotification(msg, overall)
-            notifyListeners(msg)
-        }
+        val result = splitter.split(
+            inputUri = uri,
+            segmentDurationSec = durationSec,
+            outputDir = workDir,
+            rangeStartMs = startMs,
+            rangeEndMs = endMs,
+            removeSilence = removeSilence,
+            cropConfig = crop,
+            onSegmentProgress = { part, total, overall ->
+                val msg = getString(R.string.status_split_progress, part, total, overall)
+                updateNotification(msg, overall)
+                notifyListeners(msg)
+            }
+        )
         val finalResult = result.fold(
             onSuccess = { paths ->
                 if (hasCustomFolder) {
@@ -241,7 +330,15 @@ class VideoProcessingService : Service() {
                 }
                 Result.success(paths.size)
             },
-            onFailure = { Result.failure(it) }
+            onFailure = { err ->
+                if (hasCustomFolder) {
+                    try {
+                        workDir.deleteRecursively()
+                    } catch (_: Exception) {
+                    }
+                }
+                Result.failure(err)
+            }
         )
         finalResult.onSuccess { count ->
             val folderLabel = StorageHelper.getFolderDisplayName(this)

@@ -26,17 +26,58 @@ class VideoMerger(private val context: Context) {
     suspend fun merge(
         inputUris: List<Uri>,
         outputPath: String,
+        rangeStartMs: Long = 0L,
+        rangeEndMs: Long? = null,
+        removeSilence: Boolean = false,
         cropConfig: CropConfig? = null,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val items = inputUris.map { uri ->
-                val builder = EditedMediaItem.Builder(MediaItem.fromUri(uri))
+            val silenceRemover = SilenceRemover(context)
+            val hasTimeFilter = rangeStartMs > 0L || (rangeEndMs != null && rangeEndMs > 0L)
+            val items = mutableListOf<EditedMediaItem>()
+
+            for (uri in inputUris) {
                 val cropEffect = cropConfig?.toMedia3Crop(context, uri)
-                if (cropEffect != null) {
-                    builder.setEffects(Effects(emptyList(), listOf(cropEffect)))
+                val durationMs = if (hasTimeFilter || removeSilence) silenceRemover.readDurationMs(uri) else 0L
+
+                val segments = if (durationMs > 0L && (hasTimeFilter || removeSilence)) {
+                    val (safeStart, safeEnd) = SilenceRemover.resolveEffectiveRange(durationMs, rangeStartMs, rangeEndMs)
+                    if (removeSilence) {
+                        silenceRemover.detectNonSilentSegmentsInRange(
+                            uri = uri,
+                            durationMs = durationMs,
+                            rangeStartMs = safeStart,
+                            rangeEndMs = safeEnd
+                        )
+                    } else {
+                        listOf(safeStart to safeEnd)
+                    }
+                } else if (removeSilence && durationMs <= 0L) {
+                    return@withContext Result.failure(IllegalStateException("Não foi possível ler a duração de um dos vídeos."))
+                } else {
+                    listOf(0L to 0L)
                 }
-                builder.build()
+
+                for ((segStart, segEnd) in segments) {
+                    val mediaBuilder = MediaItem.Builder().setUri(uri)
+                    if (durationMs > 0L && segEnd > segStart && (segStart > 0L || segEnd < durationMs)) {
+                        val clipConfig = MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(segStart)
+                            .setEndPositionMs(segEnd)
+                            .build()
+                        mediaBuilder.setClippingConfiguration(clipConfig)
+                    }
+                    val builder = EditedMediaItem.Builder(mediaBuilder.build())
+                    if (cropEffect != null) {
+                        builder.setEffects(Effects(emptyList(), listOf(cropEffect)))
+                    }
+                    items.add(builder.build())
+                }
+            }
+
+            if (items.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Nenhum trecho com áudio detectado acima do limite."))
             }
 
             val sequence = EditedMediaItemSequence.Builder(items).build()

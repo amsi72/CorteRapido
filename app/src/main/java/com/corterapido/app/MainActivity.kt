@@ -101,6 +101,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_CROP_T = "state_crop_t"
         private const val KEY_CROP_R = "state_crop_r"
         private const val KEY_CROP_B = "state_crop_b"
+        private const val KEY_TIME_ENABLED = "state_time_enabled"
+        private const val KEY_CROP_ENABLED = "state_crop_enabled"
+        private const val KEY_SILENCE_ENABLED = "state_silence_enabled"
 
         private const val DEFAULT_VIDEO_RATIO = 16f / 9f
         private const val ACTION_LEAVE_CLOSE = "com.corterapido.app.ACTION_LEAVE_CLOSE"
@@ -116,6 +119,9 @@ class MainActivity : AppCompatActivity() {
     private var currentVideoAspectRatio: Float = DEFAULT_VIDEO_RATIO
     private var currentSpeed: Float = 1.0f
     private var hasUserRange: Boolean = false
+    private var timeFilterEnabled: Boolean = false
+    private var cropFilterEnabled: Boolean = false
+    private var silenceFilterEnabled: Boolean = false
     private var isUpdatingCropFields = false
     private var lastSelectedCropPresetIdx = CropPreset.ORIGINAL.ordinal
     private var isFullscreen = false
@@ -148,6 +154,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var speedBtnText: TextView
     private var exoPlayer: ExoPlayer? = null
 
+    private lateinit var activeFiltersRow: LinearLayout
+    private lateinit var filterTimeChip: TextView
+    private lateinit var filterCropChip: TextView
+    private lateinit var filterSilenceChip: TextView
     private lateinit var modePickerRow: LinearLayout
     private lateinit var activeModeButtonText: TextView
     private val modeChipViews = mutableMapOf<EditMode, LinearLayout>()
@@ -241,6 +251,9 @@ class MainActivity : AppCompatActivity() {
             selectedVideos.clear()
             selectedVideos.addAll(uris)
             hasUserRange = false
+            timeFilterEnabled = false
+            cropFilterEnabled = false
+            silenceFilterEnabled = false
             onVideosUpdated()
         }
     }
@@ -561,6 +574,8 @@ class MainActivity : AppCompatActivity() {
                 cropRightInput.setText(r.roundToInt().toString())
                 cropBottomInput.setText(b.roundToInt().toString())
                 isUpdatingCropFields = false
+                cropFilterEnabled = true
+                updateActiveFiltersUi()
             }
         }
         previewFrame.addView(playerView)
@@ -660,9 +675,11 @@ class MainActivity : AppCompatActivity() {
             )
             onRangeChanged = { startMs, _, fromUser ->
                 hasUserRange = true
+                timeFilterEnabled = true
                 if (fromUser) {
                     exoPlayer?.seekTo(startMs)
                 }
+                updateActiveFiltersUi()
                 refreshCounterNow()
             }
         }
@@ -690,14 +707,19 @@ class MainActivity : AppCompatActivity() {
                 when (preset) {
                     CropPreset.ORIGINAL -> {
                         cropOverlayView.setRectPercent(0f, 0f, 100f, 100f)
+                        cropFilterEnabled = false
                         syncCropInputsFromOverlay()
                     }
-                    CropPreset.FREE -> Unit
+                    CropPreset.FREE -> {
+                        cropFilterEnabled = currentCropConfig().isActive()
+                    }
                     else -> {
                         cropOverlayView.applyPresetRatio(preset.targetRatio, currentVideoAspectRatio)
+                        cropFilterEnabled = true
                         syncCropInputsFromOverlay()
                     }
                 }
+                updateActiveFiltersUi()
             }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
@@ -717,6 +739,8 @@ class MainActivity : AppCompatActivity() {
                 val t = cropTopInput.text.toString().toFloatOrNull() ?: 0f
                 val b = cropBottomInput.text.toString().toFloatOrNull() ?: 100f
                 cropOverlayView.setRectPercent(l, t, r, b)
+                cropFilterEnabled = currentCropConfig().isActive()
+                updateActiveFiltersUi()
             }
         }
         val cropInputsRow = LinearLayout(this).apply {
@@ -885,6 +909,62 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(16.dp(), 16.dp())
         })
         modeBar.addView(modePickerRow)
+
+        activeFiltersRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 4.dp() }
+        }
+
+        fun makeFilterChip(labelRes: Int, marginEndDp: Int, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 10.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(4.dp(), 2.dp(), 4.dp(), 2.dp())
+                layoutParams = LinearLayout.LayoutParams(0, 24.dp(), 1f).apply {
+                    if (marginEndDp > 0) marginEnd = marginEndDp.dp()
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        filterTimeChip = makeFilterChip(R.string.active_filter_time, 4) {
+            if (selectedVideos.isEmpty()) {
+                Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            } else {
+                timeFilterEnabled = !timeFilterEnabled
+                updateActiveFiltersUi()
+            }
+        }
+        filterCropChip = makeFilterChip(R.string.active_filter_crop, 4) {
+            if (cropFilterEnabled) {
+                cropFilterEnabled = false
+                updateActiveFiltersUi()
+            } else if (currentCropConfig().isActive()) {
+                cropFilterEnabled = true
+                updateActiveFiltersUi()
+            } else {
+                switchEditMode(EditMode.CROP)
+                Toast.makeText(this, getString(R.string.toast_choose_crop), Toast.LENGTH_SHORT).show()
+            }
+        }
+        filterSilenceChip = makeFilterChip(R.string.active_filter_silence, 0) {
+            silenceFilterEnabled = !silenceFilterEnabled
+            updateActiveFiltersUi()
+        }
+
+        activeFiltersRow.addView(filterTimeChip)
+        activeFiltersRow.addView(filterCropChip)
+        activeFiltersRow.addView(filterSilenceChip)
+        modeBar.addView(activeFiltersRow)
 
         val fixedModesRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1370,8 +1450,10 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, getString(R.string.toast_invalid_time), Toast.LENGTH_SHORT).show()
                 } else {
                     hasUserRange = true
+                    timeFilterEnabled = true
                     timelineTrimView.updateRange(newStart, newEnd, notify = false)
                     exoPlayer?.seekTo(newStart)
+                    updateActiveFiltersUi()
                     refreshCounterNow()
                 }
             }
@@ -1629,8 +1711,27 @@ class MainActivity : AppCompatActivity() {
         if (mode == EditMode.MERGE) {
             rebuildMergeOrderList()
         }
+        updateActiveFiltersUi()
         refreshCounterNow()
         previewWrapper.post { updatePlayerAspectLayout() }
+    }
+
+    private fun updateActiveFiltersUi() {
+        val dp = resources.displayMetrics.density
+        fun styleChip(chip: TextView, labelRes: Int, enabled: Boolean) {
+            val bg = GradientDrawable().apply {
+                setColor(Color.parseColor(if (enabled) "#1565C0" else "#141E2B"))
+                cornerRadius = 10f * dp
+                setStroke((1 * dp).toInt(), Color.parseColor(if (enabled) "#64B5F6" else "#2B4162"))
+            }
+            chip.background = bg
+            val base = getString(labelRes)
+            chip.text = if (enabled) getString(R.string.active_filter_on, base) else base
+            chip.setTextColor(if (enabled) Color.WHITE else Color.parseColor("#94A3B8"))
+        }
+        styleChip(filterTimeChip, R.string.active_filter_time, timeFilterEnabled)
+        styleChip(filterCropChip, R.string.active_filter_crop, cropFilterEnabled && currentCropConfig().isActive())
+        styleChip(filterSilenceChip, R.string.active_filter_silence, silenceFilterEnabled)
     }
 
     private fun applyOrientationLayout(orientation: Int) {
@@ -1662,6 +1763,12 @@ class MainActivity : AppCompatActivity() {
         }
         timelineTrimView.setCompact(isLandscape)
 
+        val filterH = if (isLandscape) 21.dp() else 24.dp()
+        for (i in 0 until activeFiltersRow.childCount) {
+            activeFiltersRow.getChildAt(i)?.layoutParams?.height = filterH
+        }
+        activeFiltersRow.requestLayout()
+
         // Hide secondary mode dropdown in landscape to maximize video area; 5 mode buttons stay visible
         modePickerRow.visibility = if (isLandscape) View.GONE else View.VISIBLE
 
@@ -1689,6 +1796,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isFullscreen && newConfig.orientation == Configuration.ORIENTATION_PORTRAIT) {
+            exitFullscreen()
+        }
         applyOrientationLayout(newConfig.orientation)
         // Preserve active video, playback state, crop frame, and cut markers seamlessly across portrait/landscape rotation
         playerView.requestLayout()
@@ -1932,6 +2042,7 @@ class MainActivity : AppCompatActivity() {
         }
         updateMergePreview()
         rebuildMergeOrderList()
+        updateActiveFiltersUi()
         previewWrapper.post { updatePlayerAspectLayout() }
         refreshCounterNow()
     }
@@ -2067,7 +2178,9 @@ class MainActivity : AppCompatActivity() {
         val pos = player.currentPosition.coerceIn(0L, max(0L, currentDurationMs - 100L))
         val newEnd = if (timelineTrimView.endMs <= pos + 100L) currentDurationMs else timelineTrimView.endMs
         hasUserRange = true
+        timeFilterEnabled = true
         timelineTrimView.updateRange(pos, newEnd, notify = false)
+        updateActiveFiltersUi()
         refreshCounterNow()
         Toast.makeText(this, getString(R.string.toast_marked_start, formatMinSecCs(pos)), Toast.LENGTH_SHORT).show()
     }
@@ -2081,7 +2194,9 @@ class MainActivity : AppCompatActivity() {
         val pos = player.currentPosition.coerceIn(100L, currentDurationMs)
         val newStart = if (timelineTrimView.startMs >= pos - 100L) 0L else timelineTrimView.startMs
         hasUserRange = true
+        timeFilterEnabled = true
         timelineTrimView.updateRange(newStart, pos, notify = false)
+        updateActiveFiltersUi()
         refreshCounterNow()
         Toast.makeText(this, getString(R.string.toast_marked_end, formatMinSecCs(pos)), Toast.LENGTH_SHORT).show()
     }
@@ -2159,6 +2274,9 @@ class MainActivity : AppCompatActivity() {
                 selectedVideos.clear()
                 selectedVideos.add(sharedUri)
                 hasUserRange = false
+                timeFilterEnabled = false
+                cropFilterEnabled = false
+                silenceFilterEnabled = false
                 onVideosUpdated()
             }
         }
@@ -2174,36 +2292,65 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
-    private fun performTrim(uri: Uri) {
+    private fun attachCombinedExtras(
+        intent: Intent,
+        forceTime: Boolean = false,
+        forceCrop: Boolean = false,
+        forceSilence: Boolean = false
+    ) {
         val startMs = timelineTrimView.startMs
         val endMs = timelineTrimView.endMs
-        if (startMs < 0L || endMs <= startMs) {
+        val useTime = (timeFilterEnabled || forceTime) && endMs > startMs
+        intent.putExtra(VideoProcessingService.EXTRA_APPLY_TIME, useTime)
+        if (useTime) {
+            intent.putExtra(VideoProcessingService.EXTRA_START_MS, startMs)
+            intent.putExtra(VideoProcessingService.EXTRA_END_MS, endMs)
+        }
+
+        val crop = currentCropConfig()
+        val useCrop = (cropFilterEnabled || forceCrop) && crop.isActive()
+        if (useCrop) {
+            intent.putExtra(VideoProcessingService.EXTRA_CROP_PRESET, crop.preset.ordinal)
+            intent.putExtra(VideoProcessingService.EXTRA_CROP_LEFT, crop.leftPercent)
+            intent.putExtra(VideoProcessingService.EXTRA_CROP_RIGHT, crop.rightPercent)
+            intent.putExtra(VideoProcessingService.EXTRA_CROP_TOP, crop.topPercent)
+            intent.putExtra(VideoProcessingService.EXTRA_CROP_BOTTOM, crop.bottomPercent)
+        }
+
+        intent.putExtra(VideoProcessingService.EXTRA_REMOVE_SILENCE, silenceFilterEnabled || forceSilence)
+    }
+
+    private fun performTrim(uri: Uri) {
+        val forceTime = !cropFilterEnabled && !silenceFilterEnabled
+        val useTime = timeFilterEnabled || forceTime
+        val startMs = timelineTrimView.startMs
+        val endMs = timelineTrimView.endMs
+        if (useTime && (startMs < 0L || endMs <= startMs)) {
             Toast.makeText(this, getString(R.string.toast_invalid_time), Toast.LENGTH_SHORT).show()
             return
         }
         val intent = Intent(this, VideoProcessingService::class.java).apply {
             action = VideoProcessingService.ACTION_TRIM
             putExtra(VideoProcessingService.EXTRA_URI, uri.toString())
-            putExtra(VideoProcessingService.EXTRA_START_MS, startMs)
-            putExtra(VideoProcessingService.EXTRA_END_MS, endMs)
+            attachCombinedExtras(this, forceTime = forceTime)
         }
         startProcessingService(intent, getString(R.string.status_trimming))
     }
 
     private fun performCropOnly(uri: Uri) {
         val crop = currentCropConfig()
-        if (!crop.isActive()) {
+        if (!crop.isActive() && !timeFilterEnabled && !silenceFilterEnabled) {
             Toast.makeText(this, getString(R.string.toast_choose_crop), Toast.LENGTH_SHORT).show()
             return
+        }
+        if (crop.isActive()) {
+            cropFilterEnabled = true
+            updateActiveFiltersUi()
         }
         val intent = Intent(this, VideoProcessingService::class.java).apply {
             action = VideoProcessingService.ACTION_CROP
             putExtra(VideoProcessingService.EXTRA_URI, uri.toString())
-            putExtra(VideoProcessingService.EXTRA_CROP_PRESET, crop.preset.ordinal)
-            putExtra(VideoProcessingService.EXTRA_CROP_LEFT, crop.leftPercent)
-            putExtra(VideoProcessingService.EXTRA_CROP_RIGHT, crop.rightPercent)
-            putExtra(VideoProcessingService.EXTRA_CROP_TOP, crop.topPercent)
-            putExtra(VideoProcessingService.EXTRA_CROP_BOTTOM, crop.bottomPercent)
+            attachCombinedExtras(this, forceCrop = crop.isActive())
         }
         startProcessingService(intent, getString(R.string.status_cropping))
     }
@@ -2215,14 +2362,18 @@ class MainActivity : AppCompatActivity() {
                 VideoProcessingService.EXTRA_URIS,
                 ArrayList(selectedVideos.map { it.toString() })
             )
+            attachCombinedExtras(this)
         }
         startProcessingService(intent, getString(R.string.status_merging))
     }
 
     private fun performSilenceRemoval(uri: Uri) {
+        silenceFilterEnabled = true
+        updateActiveFiltersUi()
         val intent = Intent(this, VideoProcessingService::class.java).apply {
             action = VideoProcessingService.ACTION_SILENCE
             putExtra(VideoProcessingService.EXTRA_URI, uri.toString())
+            attachCombinedExtras(this, forceSilence = true)
         }
         startProcessingService(intent, getString(R.string.status_analyzing_audio))
     }
@@ -2246,6 +2397,7 @@ class MainActivity : AppCompatActivity() {
             action = VideoProcessingService.ACTION_SPLIT
             putExtra(VideoProcessingService.EXTRA_URI, uri.toString())
             putExtra(VideoProcessingService.EXTRA_SPLIT_SECONDS, durationSec)
+            attachCombinedExtras(this)
         }
         startProcessingService(intent, getString(R.string.status_splitting))
     }
@@ -2305,6 +2457,9 @@ class MainActivity : AppCompatActivity() {
         outState.putFloat(KEY_CROP_T, cropOverlayView.topFrac * 100f)
         outState.putFloat(KEY_CROP_R, cropOverlayView.rightFrac * 100f)
         outState.putFloat(KEY_CROP_B, cropOverlayView.bottomFrac * 100f)
+        outState.putBoolean(KEY_TIME_ENABLED, timeFilterEnabled)
+        outState.putBoolean(KEY_CROP_ENABLED, cropFilterEnabled)
+        outState.putBoolean(KEY_SILENCE_ENABLED, silenceFilterEnabled)
     }
 
     private fun restoreSavedState(state: Bundle) {
@@ -2318,6 +2473,9 @@ class MainActivity : AppCompatActivity() {
         currentVideoAspectRatio = state.getFloat(KEY_VIDEO_RATIO, DEFAULT_VIDEO_RATIO).coerceIn(0.25f, 4.0f)
         currentSpeed = state.getFloat(KEY_SPEED, 1.0f)
         hasUserRange = state.getBoolean(KEY_HAS_RANGE, false)
+        timeFilterEnabled = state.getBoolean(KEY_TIME_ENABLED, false)
+        cropFilterEnabled = state.getBoolean(KEY_CROP_ENABLED, false)
+        silenceFilterEnabled = state.getBoolean(KEY_SILENCE_ENABLED, false)
         val startMs = state.getLong(KEY_START_MS, 0L)
         val endMs = state.getLong(KEY_END_MS, currentDurationMs)
 

@@ -15,16 +15,20 @@ class VideoSplitter(private val context: Context) {
         inputUri: Uri,
         segmentDurationSec: Int,
         outputDir: File,
+        rangeStartMs: Long = 0L,
+        rangeEndMs: Long? = null,
+        removeSilence: Boolean = false,
         cropConfig: CropConfig? = null,
         onSegmentProgress: (currentPart: Int, totalParts: Int, overallPercent: Int) -> Unit = { _, _, _ -> }
     ): Result<List<String>> = withContext(Dispatchers.IO) {
+        var preparedTempFile: File? = null
         try {
             if (segmentDurationSec <= 0) {
                 return@withContext Result.failure(IllegalArgumentException("Duração deve ser maior que zero."))
             }
 
-            val durationMs = readDurationMs(inputUri)
-            if (durationMs <= 0L) {
+            val originalDurationMs = readDurationMs(inputUri)
+            if (originalDurationMs <= 0L) {
                 return@withContext Result.failure(IllegalStateException("Não foi possível ler a duração do vídeo."))
             }
 
@@ -32,27 +36,79 @@ class VideoSplitter(private val context: Context) {
                 outputDir.mkdirs()
             }
 
+            val (safeStart, safeEnd) = SilenceRemover.resolveEffectiveRange(originalDurationMs, rangeStartMs, rangeEndMs)
+
+            val splitSourceUri: Uri
+            val splitStartMs: Long
+            val splitEndMs: Long
+            val splitCropConfig: CropConfig?
+            val progressBase: Int
+            val progressScale: Double
+
+            if (removeSilence) {
+                val tempFile = File(context.cacheDir, "split_prep_${System.currentTimeMillis()}.mp4")
+                preparedTempFile = tempFile
+                val silenceRemover = SilenceRemover(context)
+                val prepResult = silenceRemover.removeSilence(
+                    inputUri = inputUri,
+                    outputPath = tempFile.absolutePath,
+                    rangeStartMs = safeStart,
+                    rangeEndMs = safeEnd,
+                    cropConfig = cropConfig,
+                    onProgress = { prepProgress ->
+                        onSegmentProgress(1, 1, (prepProgress * 0.5).toInt().coerceIn(0, 50))
+                    }
+                )
+                prepResult.getOrElse { error ->
+                    return@withContext Result.failure(error)
+                }
+
+                splitSourceUri = Uri.fromFile(tempFile)
+                val preparedDurationMs = readDurationMs(splitSourceUri)
+                if (preparedDurationMs <= 0L) {
+                    return@withContext Result.failure(IllegalStateException("Não foi possível ler a duração do vídeo processado."))
+                }
+                splitStartMs = 0L
+                splitEndMs = preparedDurationMs
+                splitCropConfig = null
+                progressBase = 50
+                progressScale = 0.5
+            } else {
+                splitSourceUri = inputUri
+                splitStartMs = safeStart
+                splitEndMs = safeEnd
+                splitCropConfig = cropConfig
+                progressBase = 0
+                progressScale = 1.0
+            }
+
+            val effectiveDurationMs = splitEndMs - splitStartMs
+            if (effectiveDurationMs <= 0L) {
+                return@withContext Result.failure(IllegalStateException("Intervalo de vídeo inválido para divisão."))
+            }
+
             val segmentMs = segmentDurationSec * 1000L
-            val totalParts = ceil(durationMs.toDouble() / segmentMs.toDouble()).toInt().coerceAtLeast(1)
+            val totalParts = ceil(effectiveDurationMs.toDouble() / segmentMs.toDouble()).toInt().coerceAtLeast(1)
             val timestamp = System.currentTimeMillis()
             val trimmer = VideoTrimmer(context)
             val outputFiles = mutableListOf<String>()
 
             for (i in 0 until totalParts) {
-                val startMs = i * segmentMs
-                val endMs = min((i + 1) * segmentMs, durationMs)
-                if (endMs <= startMs) break
+                val partStartMs = splitStartMs + (i * segmentMs)
+                val partEndMs = min(partStartMs + segmentMs, splitEndMs)
+                if (partEndMs <= partStartMs) break
 
                 val outFile = File(outputDir, "parte_${i + 1}_$timestamp.mp4")
                 val result = trimmer.trim(
-                    inputUri = inputUri,
-                    startMs = startMs,
-                    endMs = endMs,
+                    inputUri = splitSourceUri,
+                    startMs = partStartMs,
+                    endMs = partEndMs,
                     outputPath = outFile.absolutePath,
-                    cropConfig = cropConfig,
+                    cropConfig = splitCropConfig,
                     onProgress = { partProgress ->
-                        val overall = ((i * 100) + partProgress) / totalParts
-                        onSegmentProgress(i + 1, totalParts, overall.coerceIn(0, 100))
+                        val rawOverall = ((i * 100) + partProgress) / totalParts
+                        val scaled = progressBase + (rawOverall * progressScale).toInt()
+                        onSegmentProgress(i + 1, totalParts, scaled.coerceIn(0, 100))
                     }
                 )
 
@@ -65,6 +121,13 @@ class VideoSplitter(private val context: Context) {
             Result.success(outputFiles)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            preparedTempFile?.let {
+                try {
+                    if (it.exists()) it.delete()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
