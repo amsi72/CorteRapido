@@ -70,12 +70,9 @@ class VideoTrimmer(private val context: Context) {
             }
 
             mainHandler.post {
-                val builder = Transformer.Builder(context)
+                val transformer = Transformer.Builder(context)
                     .addListener(listener)
-                if (cropEffect == null) {
-                    builder.experimentalSetMp4EditListTrimEnabled(true)
-                }
-                val transformer = builder.build()
+                    .build()
                 transformerRef.set(transformer)
                 transformer.start(editedItem, outputPath)
             }

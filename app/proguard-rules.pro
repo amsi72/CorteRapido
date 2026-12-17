@@ -1,2 +1,7 @@
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
+-dontwarn javax.annotation.**
+-dontwarn com.google.errorprone.**
+-dontwarn org.checkerframework.**
+-dontwarn com.google.j2objc.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
