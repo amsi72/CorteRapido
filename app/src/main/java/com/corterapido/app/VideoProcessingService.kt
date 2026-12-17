@@ -197,11 +197,15 @@ class VideoProcessingService : Service() {
 
         notifyListeners(getString(R.string.status_analyzing_audio))
         val remover = SilenceRemover(this)
-        val result = remover.removeSilence(uri, workFile.absolutePath, null) { progress ->
+        val result = remover.removeSilence(
+            inputUri = uri,
+            outputPath = workFile.absolutePath,
+            cropConfig = null,
+            onProgress = { progress ->
             val msg = getString(R.string.status_silence_progress, progress)
             updateNotification(msg, progress)
             notifyListeners(msg)
-        }
+        })
         val finalResult = result.fold(
             onSuccess = { StorageHelper.finalizeFile(this, workFile, fileName) },
             onFailure = { Result.failure(it) }

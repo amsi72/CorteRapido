@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -80,6 +81,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_FPS = "state_fps"
         private const val KEY_SPEED = "state_speed"
         private const val KEY_HAS_RANGE = "state_has_range"
+        private const val KEY_PLAY_POS = "state_play_pos"
+        private const val KEY_IS_PLAYING = "state_is_playing"
+        private const val KEY_MEDIA_INDEX = "state_media_index"
     }
 
     private val selectedVideos = mutableListOf<Uri>()
@@ -126,6 +130,8 @@ class MainActivity : AppCompatActivity() {
 
     // Trim controls
     private lateinit var timelineTrimView: TimelineTrimView
+    private lateinit var markRow: LinearLayout
+    private lateinit var landscapeMarkHost: LinearLayout
     private lateinit var liveTimeText: TextView
     private lateinit var startMinInput: EditText
     private lateinit var startSecInput: EditText
@@ -556,8 +562,14 @@ class MainActivity : AppCompatActivity() {
         playerControlsStrip.addView(speedBtn)
         playerControlsStrip.addView(fullscreenBtn)
 
+        landscapeMarkHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 6.dp(), 0, 0)
+        }
         previewCard.addView(previewHintText)
         previewCard.addView(previewFrame)
+        previewCard.addView(landscapeMarkHost)
         previewCard.addView(playerControlsStrip)
         contentLayout.addView(previewCard)
 
@@ -651,7 +663,7 @@ class MainActivity : AppCompatActivity() {
         }
         trimPanel.addView(timelineTrimView)
 
-        val markRow = LinearLayout(this).apply {
+        markRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 4.dp(), 0, 6.dp())
         }
@@ -947,13 +959,29 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
 
+        val fsColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val fsTopStack = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
         fullscreenVideoHost = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
-        container.addView(fullscreenVideoHost)
+        fsTopStack.addView(fullscreenVideoHost)
 
         // Top overlay bar: live timecode + speed + exit fullscreen
         val topOverlay = LinearLayout(this).apply {
@@ -1016,18 +1044,18 @@ class MainActivity : AppCompatActivity() {
         topOverlay.addView(fullscreenTimeText)
         topOverlay.addView(fullscreenSpeedBtn)
         topOverlay.addView(exitBtn)
-        container.addView(topOverlay)
+        fsTopStack.addView(topOverlay)
+        fsColumn.addView(fsTopStack)
 
-        // Bottom overlay bar: Mark Start / Mark End during fullscreen playback
+        // Bottom bar right below the video player: Mark Start / Mark End during fullscreen playback
         val bottomOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#880F1722"))
-            setPadding(16.dp(), 8.dp(), 16.dp(), 12.dp())
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
+            setBackgroundColor(Color.parseColor("#141E2B"))
+            setPadding(16.dp(), 8.dp(), 16.dp(), 10.dp())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
 
@@ -1056,7 +1084,8 @@ class MainActivity : AppCompatActivity() {
         bottomOverlay.addView(makeFsMarkBtn(R.string.mark_end_now) { markEndFromPlayback() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        container.addView(bottomOverlay)
+        fsColumn.addView(bottomOverlay)
+        container.addView(fsColumn)
 
         return container
     }
@@ -1067,6 +1096,8 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
             return
         }
+        val wasPlaying = exoPlayer?.isPlaying == true
+        val currentPos = exoPlayer?.currentPosition ?: 0L
         isFullscreen = true
         (playerView.parent as? ViewGroup)?.removeView(playerView)
         fullscreenVideoHost.addView(
@@ -1076,6 +1107,11 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        playerView.player = exoPlayer
+        exoPlayer?.let { p ->
+            if (currentPos > 0L) p.seekTo(currentPos)
+            p.playWhenReady = wasPlaying
+        }
         fullscreenSpeedBtn.text = formatSpeedShort(currentSpeed)
         fullscreenContainer.visibility = View.VISIBLE
         mainUiLayout.visibility = View.GONE
@@ -1087,6 +1123,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun exitFullscreen() {
         if (!isFullscreen) return
+        val wasPlaying = exoPlayer?.isPlaying == true
+        val currentPos = exoPlayer?.currentPosition ?: 0L
         isFullscreen = false
         (playerView.parent as? ViewGroup)?.removeView(playerView)
         previewFrame.addView(
@@ -1097,6 +1135,11 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        playerView.player = exoPlayer
+        exoPlayer?.let { p ->
+            if (currentPos > 0L) p.seekTo(currentPos)
+            p.playWhenReady = wasPlaying
+        }
         fullscreenContainer.visibility = View.GONE
         mainUiLayout.visibility = View.VISIBLE
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -1202,6 +1245,35 @@ class MainActivity : AppCompatActivity() {
         if (mode == EditMode.MERGE) {
             rebuildMergeOrderList()
         }
+        updateMarkRowPlacement()
+    }
+
+    private fun updateMarkRowPlacement(orientation: Int = resources.configuration.orientation) {
+        val isLandscape = orientation == Configuration.ORIENTATION_LANDSCAPE
+        val shouldMoveUnderPlayer = isLandscape && currentMode == EditMode.TRIM
+        val currentParent = markRow.parent as? ViewGroup
+        if (shouldMoveUnderPlayer) {
+            if (currentParent != landscapeMarkHost) {
+                currentParent?.removeView(markRow)
+                landscapeMarkHost.addView(markRow)
+            }
+            landscapeMarkHost.visibility = View.VISIBLE
+        } else {
+            if (currentParent != trimPanel) {
+                currentParent?.removeView(markRow)
+                val insertIndex = (trimPanel.indexOfChild(timelineTrimView) + 1).coerceIn(0, trimPanel.childCount)
+                trimPanel.addView(markRow, insertIndex)
+            }
+            landscapeMarkHost.visibility = View.GONE
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateMarkRowPlacement(newConfig.orientation)
+        // Preserve active video, playback state, and cut markers seamlessly across portrait/landscape rotation
+        syncInputsFromMs(timelineTrimView.startMs, timelineTrimView.endMs)
+        timelineTrimView.invalidate()
     }
 
     private fun showEditModeDialog() {
@@ -1788,6 +1860,9 @@ class MainActivity : AppCompatActivity() {
         outState.putInt(KEY_FPS, currentFps)
         outState.putFloat(KEY_SPEED, currentSpeed)
         outState.putBoolean(KEY_HAS_RANGE, hasUserRange)
+        outState.putLong(KEY_PLAY_POS, exoPlayer?.currentPosition ?: 0L)
+        outState.putBoolean(KEY_IS_PLAYING, exoPlayer?.isPlaying == true)
+        outState.putInt(KEY_MEDIA_INDEX, exoPlayer?.currentMediaItemIndex ?: 0)
     }
 
     private fun restoreSavedState(state: Bundle) {
@@ -1813,6 +1888,11 @@ class MainActivity : AppCompatActivity() {
         if (selectedVideos.isNotEmpty()) {
             statusText.text = getString(R.string.status_selected, selectedVideos.size)
             updateMergePreview()
+            val savedMediaIdx = state.getInt(KEY_MEDIA_INDEX, 0).coerceIn(0, selectedVideos.lastIndex)
+            val savedPos = state.getLong(KEY_PLAY_POS, 0L).coerceAtLeast(0L)
+            val wasPlaying = state.getBoolean(KEY_IS_PLAYING, false)
+            exoPlayer?.seekTo(savedMediaIdx, savedPos)
+            exoPlayer?.playWhenReady = wasPlaying
             rebuildMergeOrderList()
         }
     }
