@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Corte Rápido</string>
+    <string name="about_title">Sobre</string>
+    <string name="select_videos">Selecionar vídeos</string>
+    <string name="preview_title">Prévia da sequência / junção</string>
+    <string name="preview_empty">Selecione um ou mais vídeos para visualizar a prévia</string>
+
+    <string name="section_crop">Enquadramento (Crop)</string>
+    <string name="crop_original">Original (sem crop)</string>
+    <string name="crop_16_9">Horizontal (16:9)</string>
+    <string name="crop_9_16">Vertical (9:16)</string>
+    <string name="crop_1_1">Quadrado (1:1)</string>
+    <string name="crop_4_5">Retrato (4:5)</string>
+    <string name="crop_4_3">Clássico (4:3)</string>
+    <string name="crop_3_4">Vertical clássico (3:4)</string>
+    <string name="crop_free">Ajuste livre (%)</string>
+    <string name="crop_left_hint">Esq (%)</string>
+    <string name="crop_right_hint">Dir (%)</string>
+    <string name="crop_top_hint">Topo (%)</string>
+    <string name="crop_bottom_hint">Base (%)</string>
+
+    <string name="section_trim">Cortar trecho</string>
+    <string name="trim_start_hint">Início (s)</string>
+    <string name="trim_end_hint">Fim (s)</string>
+    <string name="trim_first_video">Cortar primeiro vídeo</string>
+
+    <string name="section_merge">Junção de vídeos</string>
+    <string name="merge_videos">Juntar todos os vídeos selecionados</string>
+
+    <string name="section_silence">Corte automático de silêncios</string>
+    <string name="remove_silence_btn">Remover silêncios automaticamente</string>
+    <string name="status_analyzing_audio">Analisando áudio para detectar silêncios…</string>
+    <string name="status_silence_progress">Removendo silêncios: %1$d%%</string>
+    <string name="status_silence_done">Silêncios removidos: %1$s</string>
+
+    <string name="section_split">Dividir vídeo em partes</string>
+    <string name="split_custom_option">Personalizado (s)</string>
+    <string name="split_custom_hint">Tempo por parte (s)</string>
+    <string name="split_video_btn">Dividir primeiro vídeo em partes</string>
+    <string name="status_splitting">Dividindo vídeo…</string>
+    <string name="status_split_progress">Dividindo parte %1$d/%2$d (%3$d%%)</string>
+    <string name="status_split_done">Divisão concluída: %1$d parte(s) salva(s) em %2$s</string>
+
+    <string name="status_initial">Selecione vídeos para começar</string>
+    <string name="status_selected">%1$d vídeo(s) selecionado(s)</string>
+    <string name="status_trimming">Cortando…</string>
+    <string name="status_merging">Juntando…</string>
+    <string name="status_trim_progress">Progresso do corte: %1$d%%</string>
+    <string name="status_merge_progress">Progresso da junção: %1$d%%</string>
+    <string name="status_trim_done">Corte concluído: %1$s</string>
+    <string name="status_merge_done">Junção concluída: %1$s</string>
+    <string name="status_failed">Falha: %1$s</string>
+
+    <string name="toast_choose_video">Escolha um vídeo primeiro</string>
+    <string name="toast_choose_two">Selecione pelo menos 2 vídeos</string>
+    <string name="toast_invalid_time">Informe tempos válidos (fim maior que início)</string>
+    <string name="toast_invalid_split">Informe uma duração válida maior que 0 segundos</string>
+    <string name="toast_saved">Salvo em: %1$s</string>
+
+    <string name="about_version">Versão %1$s (%2$d)</string>
+    <string name="about_github">GitHub</string>
+    <string name="about_feedback">Enviar sugestão ou erro</string>
+    <string name="about_privacy">Política de privacidade</string>
+    <string name="about_auto_check">Verificação automática</string>
+    <string name="about_check_update">Verificar atualização</string>
+    <string name="about_version_history">Histórico de Versões</string>
+    <string name="about_made_with">Feito com ❤️ para a comunidade por</string>
+    <string name="about_author">AMSI72</string>
+    <string name="about_copyright">© 2026 Amsi72.</string>
+    <string name="about_rights">Todos os direitos reservados.</string>
+    <string name="about_privacy_text">O Corte Rápido processa todos os seus vídeos 100%% localmente no dispositivo.
+
+• Nenhum vídeo ou dado pessoal é enviado para servidores externos.
+• Não há anúncios, rastreadores, SDKs de analytics ou coleta de telemetria.
+• A conexão com a internet é usada apenas quando você verifica atualizações no GitHub Releases.</string>
+    <string name="about_changelog">v1.0 (1)
+• Lançamento inicial do Corte Rápido
+• Corte de vídeo com tempos personalizáveis
+• Junção de múltiplos vídeos com prévia embutida
+• Crop livre e formatos predefinidos (16:9, 9:16, 1:1, 4:5, 4:3, 3:4)
+• Corte automático de silêncios
+• Divisão em partes (10s a 90s ou tempo personalizado)
+• Atualização direta sem necessidade de desinstalar</string>
+    <string name="update_checking">Verificando atualizações…</string>
+    <string name="update_up_to_date">Você já está usando a versão mais recente (%1$s).</string>
+    <string name="update_available_title">Nova versão disponível: %1$s</string>
+    <string name="update_available_message">Uma nova versão do Corte Rápido (%1$s) está disponível no GitHub Releases. Deseja abrir a página para baixar?</string>
+    <string name="update_download">Abrir GitHub</string>
+    <string name="update_later">Agora não</string>
+    <string name="update_error">Não foi possível verificar atualizações: %1$s</string>
+    <string name="ok">OK</string>
+</resources>
