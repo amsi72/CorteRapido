@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.CorteRapido" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:statusBarColor">#1E2631</item>
-        <item name="android:navigationBarColor">#1E2631</item>
-        <item name="android:windowBackground">#1E2631</item>
+        <item name="android:statusBarColor">#12161A</item>
+        <item name="android:navigationBarColor">#12161A</item>
+        <item name="android:windowBackground">#12161A</item>
     </style>
 </resources>

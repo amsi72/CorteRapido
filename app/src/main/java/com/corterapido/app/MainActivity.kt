@@ -1,22 +1,35 @@
 package com.corterapido.app
 
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.Window
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -29,33 +42,86 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
+    private enum class EditMode(val titleRes: Int, val descRes: Int) {
+        TRIM(R.string.mode_trim_title, R.string.mode_trim_desc),
+        CROP(R.string.mode_crop_title, R.string.mode_crop_desc),
+        MERGE(R.string.mode_merge_title, R.string.mode_merge_desc),
+        SILENCE(R.string.mode_silence_title, R.string.mode_silence_desc),
+        SPLIT(R.string.mode_split_title, R.string.mode_split_desc)
+    }
+
     private val selectedVideos = mutableListOf<Uri>()
+    private var currentMode = EditMode.TRIM
+    private var currentDurationMs: Long = 30_000L
+    private var currentFps: Int = 30
+    private var isUpdatingTimeFields = false
+    private var isUpdatingCropFields = false
+
     private lateinit var statusText: TextView
+    private lateinit var folderStatusText: TextView
     private lateinit var previewHintText: TextView
     private lateinit var playerView: PlayerView
+    private lateinit var cropOverlayView: CropOverlayView
     private var exoPlayer: ExoPlayer? = null
 
+    private lateinit var activeModeButtonText: TextView
+    private val modeChipViews = mutableMapOf<EditMode, TextView>()
+
+    // Contextual panels
+    private lateinit var trimPanel: LinearLayout
+    private lateinit var cropPanel: LinearLayout
+    private lateinit var mergePanel: LinearLayout
+    private lateinit var silencePanel: LinearLayout
+    private lateinit var splitPanel: LinearLayout
+
+    // Trim controls
+    private lateinit var timelineTrimView: TimelineTrimView
+    private lateinit var liveTimeText: TextView
+    private lateinit var startMinInput: EditText
+    private lateinit var startSecInput: EditText
+    private lateinit var startFrameInput: EditText
+    private lateinit var endMinInput: EditText
+    private lateinit var endSecInput: EditText
+    private lateinit var endFrameInput: EditText
+
+    // Crop controls
     private lateinit var cropSpinner: Spinner
-    private lateinit var freeCropRow: LinearLayout
     private lateinit var cropLeftInput: EditText
     private lateinit var cropRightInput: EditText
     private lateinit var cropTopInput: EditText
     private lateinit var cropBottomInput: EditText
 
-    private lateinit var trimStartInput: EditText
-    private lateinit var trimEndInput: EditText
+    // Merge controls
+    private lateinit var mergeOrderListContainer: LinearLayout
 
+    // Split controls
     private lateinit var splitSpinner: Spinner
     private lateinit var splitCustomInput: EditText
-
     private val splitPresets = listOf(10, 15, 20, 30, 45, 60, 90)
+
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val playbackTicker = object : Runnable {
+        override fun run() {
+            val player = exoPlayer
+            if (player != null && selectedVideos.isNotEmpty()) {
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                timelineTrimView.updatePlayhead(pos)
+                liveTimeText.text = getString(R.string.live_time_label, formatTimeCode(pos), currentFps)
+            }
+            uiHandler.postDelayed(this, 100L)
+        }
+    }
 
     private val pickVideosLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -63,8 +129,18 @@ class MainActivity : AppCompatActivity() {
         if (uris.isNotEmpty()) {
             selectedVideos.clear()
             selectedVideos.addAll(uris)
-            statusText.text = getString(R.string.status_selected, selectedVideos.size)
-            updateMergePreview()
+            onVideosUpdated()
+        }
+    }
+
+    private val pickFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            StorageHelper.saveOutputFolderUri(this, treeUri)
+            val name = StorageHelper.getFolderDisplayName(this)
+            folderStatusText.text = getString(R.string.folder_label, name)
+            Toast.makeText(this, getString(R.string.folder_updated, name), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -76,7 +152,7 @@ class MainActivity : AppCompatActivity() {
 
         val outerLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#1E2631"))
+            setBackgroundColor(Color.parseColor("#12161A"))
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerLayout) { view, insets ->
@@ -89,26 +165,32 @@ class MainActivity : AppCompatActivity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#182029"))
-            setPadding(20.dp(), 14.dp(), 14.dp(), 14.dp())
+            setBackgroundColor(Color.parseColor("#181E24"))
+            setPadding(16.dp(), 12.dp(), 10.dp(), 12.dp())
         }
 
         topBar.addView(TextView(this).apply {
             text = getString(R.string.app_name)
             setTextColor(Color.WHITE)
-            textSize = 20f
+            textSize = 19f
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
 
         topBar.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_folder)
+            background = null
+            setPadding(10.dp(), 8.dp(), 10.dp(), 8.dp())
+            contentDescription = getString(R.string.choose_folder)
+            setOnClickListener { pickFolderLauncher.launch(StorageHelper.getOutputFolderUri(this@MainActivity)) }
+        })
+
+        topBar.addView(ImageButton(this).apply {
             setImageResource(R.drawable.ic_info)
             background = null
-            setPadding(8.dp(), 8.dp(), 8.dp(), 8.dp())
+            setPadding(10.dp(), 8.dp(), 10.dp(), 8.dp())
             contentDescription = getString(R.string.about_title)
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, AboutActivity::class.java))
-            }
+            setOnClickListener { startActivity(Intent(this@MainActivity, AboutActivity::class.java)) }
         })
 
         outerLayout.addView(topBar)
@@ -123,90 +205,380 @@ class MainActivity : AppCompatActivity() {
 
         val rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16.dp(), 16.dp(), 16.dp(), 28.dp())
+            setPadding(14.dp(), 12.dp(), 14.dp(), 24.dp())
         }
 
-        fun makeSectionCard(title: String? = null): LinearLayout {
+        fun makeCard(): LinearLayout {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#232D3B"))
-                cornerRadius = 14.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#334155"))
+                setColor(Color.parseColor("#1D2229"))
+                cornerRadius = 16.dp().toFloat()
+                setStroke(1.dp(), Color.parseColor("#303944"))
             }
             return LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = bg
-                setPadding(14.dp(), 14.dp(), 14.dp(), 14.dp())
+                setPadding(14.dp(), 12.dp(), 14.dp(), 12.dp())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = 14.dp()
-                }
-                if (title != null) {
-                    addView(TextView(this@MainActivity).apply {
-                        text = title
-                        setTextColor(Color.parseColor("#38BDF8"))
-                        textSize = 15f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setPadding(0, 0, 0, 10.dp())
-                    })
+                    bottomMargin = 12.dp()
                 }
             }
         }
 
-        fun makeNumberInput(hintText: String, defaultVal: String): EditText {
+        fun makePillButton(
+            label: String,
+            iconRes: Int? = null,
+            bgColor: String = "#00897B",
+            strokeColor: String? = null,
+            onClick: () -> Unit
+        ): LinearLayout {
+            val bg = GradientDrawable().apply {
+                setColor(Color.parseColor(bgColor))
+                cornerRadius = 24.dp().toFloat()
+                if (strokeColor != null) {
+                    setStroke(1.dp(), Color.parseColor(strokeColor))
+                }
+            }
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = bg
+                setPadding(16.dp(), 12.dp(), 16.dp(), 12.dp())
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+                if (iconRes != null) {
+                    addView(ImageView(this@MainActivity).apply {
+                        setImageResource(iconRes)
+                        layoutParams = LinearLayout.LayoutParams(20.dp(), 20.dp()).apply {
+                            marginEnd = 8.dp()
+                        }
+                    })
+                }
+                addView(TextView(this@MainActivity).apply {
+                    text = label
+                    setTextColor(Color.WHITE)
+                    textSize = 14.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+            }
+        }
+
+        fun makeSmallNumField(hintText: String, defaultVal: String, allowDecimal: Boolean = false): EditText {
+            val bg = GradientDrawable().apply {
+                setColor(Color.parseColor("#12161A"))
+                cornerRadius = 8.dp().toFloat()
+                setStroke(1.dp(), Color.parseColor("#3B4754"))
+            }
             return EditText(this).apply {
                 hint = hintText
                 setText(defaultVal)
                 setTextColor(Color.WHITE)
-                setHintTextColor(Color.parseColor("#94A3B8"))
-                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                setHintTextColor(Color.parseColor("#64748B"))
+                textSize = 13.5f
+                gravity = Gravity.CENTER
+                background = bg
+                setPadding(6.dp(), 8.dp(), 6.dp(), 8.dp())
+                inputType = if (allowDecimal) {
+                    InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                } else {
+                    InputType.TYPE_CLASS_NUMBER
+                }
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = 6.dp()
                 }
             }
         }
 
-        // Status & Video Selection Card
-        val selectionCard = makeSectionCard()
+        // 1. Unified Top Selection & Destination Strip
+        val headerCard = makeCard()
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val statusCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 10.dp()
+            }
+        }
         statusText = TextView(this).apply {
             text = getString(R.string.status_initial)
             setTextColor(Color.WHITE)
-            textSize = 15f
-            setPadding(0, 0, 0, 10.dp())
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
         }
-        val selectButton = Button(this).apply {
-            text = getString(R.string.select_videos)
-            setOnClickListener {
-                pickVideosLauncher.launch(arrayOf("video/*"))
-            }
+        folderStatusText = TextView(this).apply {
+            text = getString(R.string.folder_label, StorageHelper.getFolderDisplayName(this@MainActivity))
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 12f
+            setPadding(0, 3.dp(), 0, 0)
+            setOnClickListener { pickFolderLauncher.launch(StorageHelper.getOutputFolderUri(this@MainActivity)) }
         }
-        selectionCard.addView(statusText)
-        selectionCard.addView(selectButton)
-        rootLayout.addView(selectionCard)
+        statusCol.addView(statusText)
+        statusCol.addView(folderStatusText)
 
-        // Merge Preview Card
-        val previewCard = makeSectionCard(getString(R.string.preview_title))
+        val selectBtn = makePillButton(getString(R.string.select_videos), bgColor = "#00897B") {
+            pickVideosLauncher.launch(arrayOf("video/*"))
+        }
+        statusRow.addView(statusCol)
+        statusRow.addView(selectBtn)
+        headerCard.addView(statusRow)
+        rootLayout.addView(headerCard)
+
+        // 2. Unified Preview + Interactive Crop Overlay
+        val previewCard = makeCard()
         previewHintText = TextView(this).apply {
             text = getString(R.string.preview_empty)
             setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 13f
+            textSize = 12.5f
             setPadding(0, 0, 0, 8.dp())
         }
-        playerView = PlayerView(this).apply {
+        val previewFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                210.dp()
+                220.dp()
             )
-            useController = true
             setBackgroundColor(Color.BLACK)
         }
+        playerView = PlayerView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            useController = true
+        }
+        cropOverlayView = CropOverlayView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.GONE
+            onCropRectChanged = { l, t, r, b ->
+                isUpdatingCropFields = true
+                if (cropSpinner.selectedItemPosition != CropPreset.FREE.ordinal) {
+                    cropSpinner.setSelection(CropPreset.FREE.ordinal)
+                }
+                cropLeftInput.setText(l.roundToInt().toString())
+                cropTopInput.setText(t.roundToInt().toString())
+                cropRightInput.setText(r.roundToInt().toString())
+                cropBottomInput.setText(b.roundToInt().toString())
+                isUpdatingCropFields = false
+            }
+        }
+        previewFrame.addView(playerView)
+        previewFrame.addView(cropOverlayView)
         previewCard.addView(previewHintText)
-        previewCard.addView(playerView)
+        previewCard.addView(previewFrame)
         rootLayout.addView(previewCard)
 
-        // Crop Card
-        val cropCard = makeSectionCard(getString(R.string.section_crop))
+        // 3. Mode Switcher Bar (opens dialog modeled after reference + quick chips)
+        val modeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = 10.dp()
+            }
+        }
+
+        val modePickerBtnBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#1D2229"))
+            cornerRadius = 14.dp().toFloat()
+            setStroke(1.dp(), Color.parseColor("#26C6DA"))
+        }
+        val modePickerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = modePickerBtnBg
+            setPadding(14.dp(), 10.dp(), 14.dp(), 10.dp())
+            setOnClickListener { showEditModeDialog() }
+        }
+        modePickerRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_mode)
+            layoutParams = LinearLayout.LayoutParams(20.dp(), 20.dp()).apply { marginEnd = 10.dp() }
+        })
+        activeModeButtonText = TextView(this).apply {
+            text = getString(R.string.edit_mode_change, getString(currentMode.titleRes))
+            setTextColor(Color.WHITE)
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        modePickerRow.addView(activeModeButtonText)
+        modePickerRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_down)
+            layoutParams = LinearLayout.LayoutParams(20.dp(), 20.dp())
+        })
+        modeBar.addView(modePickerRow)
+
+        val chipsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 8.dp(), 0, 0)
+        }
+        val chipsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        EditMode.entries.forEach { mode ->
+            val chip = TextView(this).apply {
+                text = getString(mode.titleRes)
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(12.dp(), 7.dp(), 12.dp(), 7.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 8.dp() }
+                setOnClickListener { switchEditMode(mode) }
+            }
+            modeChipViews[mode] = chip
+            chipsRow.addView(chip)
+        }
+        chipsScroll.addView(chipsRow)
+        modeBar.addView(chipsScroll)
+        rootLayout.addView(modeBar)
+
+        // 4A. TRIM PANEL (Visual Timeline + Live Playhead Marking + Exact min:seg:frame + Cortar/Juntar)
+        trimPanel = makeCard()
+        trimPanel.addView(TextView(this).apply {
+            text = getString(R.string.section_trim)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(4.dp(), 0, 0, 4.dp())
+        })
+
+        timelineTrimView = TimelineTrimView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            onRangeChanged = { startMs, endMs, fromUser ->
+                syncInputsFromMs(startMs, endMs)
+                if (fromUser) {
+                    exoPlayer?.seekTo(startMs)
+                }
+            }
+        }
+        trimPanel.addView(timelineTrimView)
+
+        // Live playhead time & Mark Start / Mark End buttons
+        liveTimeText = TextView(this).apply {
+            text = getString(R.string.live_time_label, "00:00:00", currentFps)
+            setTextColor(Color.parseColor("#26C6DA"))
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setPadding(0, 8.dp(), 0, 6.dp())
+        }
+        trimPanel.addView(liveTimeText)
+
+        val markRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 12.dp())
+        }
+        val markStartBtn = makePillButton(
+            getString(R.string.mark_start_now),
+            bgColor = "#24303B",
+            strokeColor = "#00BCD4"
+        ) { markStartFromPlayback() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 8.dp()
+            }
+        }
+        val markEndBtn = makePillButton(
+            getString(R.string.mark_end_now),
+            bgColor = "#24303B",
+            strokeColor = "#00BCD4"
+        ) { markEndFromPlayback() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        markRow.addView(markStartBtn)
+        markRow.addView(markEndBtn)
+        trimPanel.addView(markRow)
+
+        // Exact min:seg:frame inputs for Start and End
+        val timeWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (isUpdatingTimeFields) return
+                val sMs = readStartMsFromInputs()
+                val eMs = readEndMsFromInputs()
+                if (eMs > sMs) {
+                    timelineTrimView.updateRange(sMs, eMs, notify = false)
+                }
+            }
+        }
+
+        fun makeTimeRow(labelRes: Int, minEd: EditText, secEd: EditText, frEd: EditText): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, 8.dp())
+                addView(TextView(this@MainActivity).apply {
+                    text = getString(labelRes)
+                    setTextColor(Color.parseColor("#CBD5E1"))
+                    textSize = 13f
+                    layoutParams = LinearLayout.LayoutParams(54.dp(), LinearLayout.LayoutParams.WRAP_CONTENT)
+                })
+                addView(minEd)
+                addView(secEd)
+                addView(frEd)
+            }
+        }
+
+        startMinInput = makeSmallNumField(getString(R.string.unit_min), "00").apply { addTextChangedListener(timeWatcher) }
+        startSecInput = makeSmallNumField(getString(R.string.unit_sec), "00").apply { addTextChangedListener(timeWatcher) }
+        startFrameInput = makeSmallNumField(getString(R.string.unit_frame), "00").apply { addTextChangedListener(timeWatcher) }
+
+        endMinInput = makeSmallNumField(getString(R.string.unit_min), "00").apply { addTextChangedListener(timeWatcher) }
+        endSecInput = makeSmallNumField(getString(R.string.unit_sec), "10").apply { addTextChangedListener(timeWatcher) }
+        endFrameInput = makeSmallNumField(getString(R.string.unit_frame), "00").apply { addTextChangedListener(timeWatcher) }
+
+        trimPanel.addView(makeTimeRow(R.string.trim_start_label, startMinInput, startSecInput, startFrameInput))
+        trimPanel.addView(makeTimeRow(R.string.trim_end_label, endMinInput, endSecInput, endFrameInput))
+
+        // Side-by-side Cortar & Juntar buttons (modeled on image_8a6e7d.png)
+        val primaryActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 8.dp(), 0, 0)
+        }
+        val cutBtn = makePillButton(getString(R.string.btn_cut_short), R.drawable.ic_cut, "#00897B") {
+            val firstVideo = selectedVideos.firstOrNull()
+            if (firstVideo == null) {
+                Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            } else {
+                performTrim(firstVideo)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 10.dp()
+            }
+        }
+        val quickMergeBtn = makePillButton(getString(R.string.btn_merge_short), R.drawable.ic_merge, "#00897B") {
+            if (selectedVideos.size < 2) {
+                switchEditMode(EditMode.MERGE)
+                Toast.makeText(this, getString(R.string.toast_choose_two), Toast.LENGTH_SHORT).show()
+            } else {
+                switchEditMode(EditMode.MERGE)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        primaryActionsRow.addView(cutBtn)
+        primaryActionsRow.addView(quickMergeBtn)
+        trimPanel.addView(primaryActionsRow)
+        rootLayout.addView(trimPanel)
+
+        // 4B. CROP PANEL (Independent Crop + Presets + Manual Overlay Dragging)
+        cropPanel = makeCard()
+        cropPanel.addView(TextView(this).apply {
+            text = getString(R.string.crop_drag_hint)
+            setTextColor(Color.parseColor("#26C6DA"))
+            textSize = 12.5f
+            setPadding(0, 0, 0, 8.dp())
+        })
         val cropLabels = CropPreset.entries.map { getString(it.labelRes) }
         cropSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -215,91 +587,96 @@ class MainActivity : AppCompatActivity() {
                 cropLabels
             )
         }
-        freeCropRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.GONE
-            setPadding(0, 8.dp(), 0, 0)
-        }
-        cropLeftInput = makeNumberInput(getString(R.string.crop_left_hint), "0")
-        cropRightInput = makeNumberInput(getString(R.string.crop_right_hint), "100")
-        cropTopInput = makeNumberInput(getString(R.string.crop_top_hint), "0")
-        cropBottomInput = makeNumberInput(getString(R.string.crop_bottom_hint), "100")
-        freeCropRow.addView(cropLeftInput)
-        freeCropRow.addView(cropRightInput)
-        freeCropRow.addView(cropTopInput)
-        freeCropRow.addView(cropBottomInput)
-
         cropSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                freeCropRow.visibility =
-                    if (CropPreset.entries[position] == CropPreset.FREE) View.VISIBLE else View.GONE
+                val preset = CropPreset.entries[position]
+                if (!isUpdatingCropFields && preset != CropPreset.FREE) {
+                    cropOverlayView.applyPresetRatio(preset.targetRatio)
+                }
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
-        cropCard.addView(cropSpinner)
-        cropCard.addView(freeCropRow)
-        rootLayout.addView(cropCard)
+        cropPanel.addView(cropSpinner)
 
-        // Trim Card
-        val trimCard = makeSectionCard(getString(R.string.section_trim))
-        val trimTimesRow = LinearLayout(this).apply {
+        val cropWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (isUpdatingCropFields) return
+                val l = cropLeftInput.text.toString().toFloatOrNull() ?: 0f
+                val r = cropRightInput.text.toString().toFloatOrNull() ?: 100f
+                val t = cropTopInput.text.toString().toFloatOrNull() ?: 0f
+                val b = cropBottomInput.text.toString().toFloatOrNull() ?: 100f
+                cropOverlayView.setRectPercent(l, t, r, b)
+            }
+        }
+        val cropInputsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 10.dp(), 0, 12.dp())
+        }
+        cropLeftInput = makeSmallNumField(getString(R.string.crop_left_hint), "5", true).apply { addTextChangedListener(cropWatcher) }
+        cropRightInput = makeSmallNumField(getString(R.string.crop_right_hint), "95", true).apply { addTextChangedListener(cropWatcher) }
+        cropTopInput = makeSmallNumField(getString(R.string.crop_top_hint), "5", true).apply { addTextChangedListener(cropWatcher) }
+        cropBottomInput = makeSmallNumField(getString(R.string.crop_bottom_hint), "95", true).apply { addTextChangedListener(cropWatcher) }
+        cropInputsRow.addView(cropLeftInput)
+        cropInputsRow.addView(cropRightInput)
+        cropInputsRow.addView(cropTopInput)
+        cropInputsRow.addView(cropBottomInput)
+        cropPanel.addView(cropInputsRow)
+
+        cropPanel.addView(makePillButton(getString(R.string.apply_crop_only), R.drawable.ic_crop, "#00897B") {
+            val firstVideo = selectedVideos.firstOrNull()
+            if (firstVideo == null) {
+                Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            } else {
+                performCropOnly(firstVideo)
+            }
+        })
+        rootLayout.addView(cropPanel)
+
+        // 4C. MERGE PANEL (Interactive sequence ordering 1º, 2º, 3º...)
+        mergePanel = makeCard()
+        mergePanel.addView(TextView(this).apply {
+            text = getString(R.string.merge_order_hint)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
             setPadding(0, 0, 0, 8.dp())
+        })
+        mergeOrderListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, 10.dp())
         }
-        trimStartInput = makeNumberInput(getString(R.string.trim_start_hint), "10")
-        trimEndInput = makeNumberInput(getString(R.string.trim_end_hint), "20")
-        trimTimesRow.addView(trimStartInput)
-        trimTimesRow.addView(trimEndInput)
-
-        val trimButton = Button(this).apply {
-            text = getString(R.string.trim_first_video)
-            setOnClickListener {
-                val firstVideo = selectedVideos.firstOrNull()
-                if (firstVideo == null) {
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
-                } else {
-                    performTrim(firstVideo)
-                }
+        mergePanel.addView(mergeOrderListContainer)
+        mergePanel.addView(makePillButton(getString(R.string.merge_videos), R.drawable.ic_merge, "#00897B") {
+            if (selectedVideos.size < 2) {
+                Toast.makeText(this, getString(R.string.toast_choose_two), Toast.LENGTH_SHORT).show()
+            } else {
+                performMerge()
             }
-        }
-        trimCard.addView(trimTimesRow)
-        trimCard.addView(trimButton)
-        rootLayout.addView(trimCard)
+        })
+        rootLayout.addView(mergePanel)
 
-        // Merge Card
-        val mergeCard = makeSectionCard(getString(R.string.section_merge))
-        val mergeButton = Button(this).apply {
-            text = getString(R.string.merge_videos)
-            setOnClickListener {
-                if (selectedVideos.size < 2) {
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_choose_two), Toast.LENGTH_SHORT).show()
-                } else {
-                    performMerge()
-                }
+        // 4D. SILENCE REMOVAL PANEL
+        silencePanel = makeCard()
+        silencePanel.addView(TextView(this).apply {
+            text = getString(R.string.mode_silence_desc)
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13.5f
+            setPadding(0, 0, 0, 12.dp())
+        })
+        silencePanel.addView(makePillButton(getString(R.string.remove_silence_btn), R.drawable.ic_cut, "#00897B") {
+            val firstVideo = selectedVideos.firstOrNull()
+            if (firstVideo == null) {
+                Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            } else {
+                performSilenceRemoval(firstVideo)
             }
-        }
-        mergeCard.addView(mergeButton)
-        rootLayout.addView(mergeCard)
+        })
+        rootLayout.addView(silencePanel)
 
-        // Auto Silence Removal Card
-        val silenceCard = makeSectionCard(getString(R.string.section_silence))
-        val silenceButton = Button(this).apply {
-            text = getString(R.string.remove_silence_btn)
-            setOnClickListener {
-                val firstVideo = selectedVideos.firstOrNull()
-                if (firstVideo == null) {
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
-                } else {
-                    performSilenceRemoval(firstVideo)
-                }
-            }
-        }
-        silenceCard.addView(silenceButton)
-        rootLayout.addView(silenceCard)
-
-        // Split Video Card
-        val splitCard = makeSectionCard(getString(R.string.section_split))
+        // 4E. SPLIT PANEL
+        splitPanel = makeCard()
         val splitOptions = splitPresets.map { "${it}s" } + getString(R.string.split_custom_option)
         splitSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -323,34 +700,294 @@ class MainActivity : AppCompatActivity() {
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
-        val splitButton = Button(this).apply {
-            text = getString(R.string.split_video_btn)
-            setOnClickListener {
-                val firstVideo = selectedVideos.firstOrNull()
-                if (firstVideo == null) {
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
-                } else {
-                    performSplit(firstVideo)
-                }
+        splitPanel.addView(splitSpinner)
+        splitPanel.addView(splitCustomInput)
+        splitPanel.addView(makePillButton(getString(R.string.split_video_btn), R.drawable.ic_cut, "#00897B") {
+            val firstVideo = selectedVideos.firstOrNull()
+            if (firstVideo == null) {
+                Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            } else {
+                performSplit(firstVideo)
             }
-        }
-        splitCard.addView(splitSpinner)
-        splitCard.addView(splitCustomInput)
-        splitCard.addView(splitButton)
-        rootLayout.addView(splitCard)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 10.dp() }
+        })
+        rootLayout.addView(splitPanel)
 
         scrollView.addView(rootLayout)
         outerLayout.addView(scrollView)
         setContentView(outerLayout)
 
         initPlayer()
+        switchEditMode(EditMode.TRIM)
         handleIncomingIntent(intent)
         maybeAutoCheckUpdates()
+    }
+
+    private fun switchEditMode(mode: EditMode) {
+        currentMode = mode
+        activeModeButtonText.text = getString(R.string.edit_mode_change, getString(mode.titleRes))
+
+        val dp = resources.displayMetrics.density
+        modeChipViews.forEach { (m, tv) ->
+            val selected = m == mode
+            val bg = GradientDrawable().apply {
+                setColor(if (selected) Color.parseColor("#00897B") else Color.parseColor("#1D2229"))
+                cornerRadius = 18f * dp
+                setStroke((1 * dp).toInt(), Color.parseColor(if (selected) "#26C6DA" else "#303944"))
+            }
+            tv.background = bg
+            tv.setTextColor(if (selected) Color.WHITE else Color.parseColor("#94A3B8"))
+        }
+
+        trimPanel.visibility = if (mode == EditMode.TRIM) View.VISIBLE else View.GONE
+        cropPanel.visibility = if (mode == EditMode.CROP) View.VISIBLE else View.GONE
+        mergePanel.visibility = if (mode == EditMode.MERGE) View.VISIBLE else View.GONE
+        silencePanel.visibility = if (mode == EditMode.SILENCE) View.VISIBLE else View.GONE
+        splitPanel.visibility = if (mode == EditMode.SPLIT) View.VISIBLE else View.GONE
+
+        cropOverlayView.visibility = if (mode == EditMode.CROP) View.VISIBLE else View.GONE
+        if (mode == EditMode.CROP && cropSpinner.selectedItemPosition == CropPreset.ORIGINAL.ordinal) {
+            cropSpinner.setSelection(CropPreset.FREE.ordinal)
+            cropOverlayView.setRectPercent(5f, 5f, 95f, 95f)
+        }
+        if (mode == EditMode.MERGE) {
+            rebuildMergeOrderList()
+        }
+    }
+
+    private fun showEditModeDialog() {
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val containerBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#161B20"))
+            cornerRadius = 22.dp().toFloat()
+            setStroke(1.dp(), Color.parseColor("#2B343E"))
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = containerBg
+            setPadding(18.dp(), 18.dp(), 18.dp(), 14.dp())
+        }
+
+        root.addView(TextView(this).apply {
+            text = getString(R.string.edit_mode_dialog_title)
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(4.dp(), 0, 4.dp(), 14.dp())
+        })
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        EditMode.entries.forEach { mode ->
+            val selected = mode == currentMode
+            val cardBg = GradientDrawable().apply {
+                setColor(Color.parseColor("#20242B"))
+                cornerRadius = 16.dp().toFloat()
+                setStroke(
+                    if (selected) 2.dp() else 1.dp(),
+                    Color.parseColor(if (selected) "#26C6DA" else "#3B424D")
+                )
+            }
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = cardBg
+                setPadding(14.dp(), 12.dp(), 14.dp(), 12.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 10.dp() }
+                setOnClickListener {
+                    switchEditMode(mode)
+                    dialog.dismiss()
+                }
+            }
+
+            card.addView(ModeDiagramView(this, mode).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    34.dp()
+                ).apply { bottomMargin = 10.dp() }
+            })
+
+            card.addView(TextView(this).apply {
+                text = getString(mode.titleRes)
+                setTextColor(Color.WHITE)
+                textSize = 15.5f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+
+            card.addView(TextView(this).apply {
+                text = getString(mode.descRes)
+                setTextColor(Color.parseColor("#B0BEC5"))
+                textSize = 13f
+                setPadding(0, 3.dp(), 0, 0)
+            })
+
+            list.addView(card)
+        }
+
+        scroll.addView(list)
+        root.addView(scroll)
+
+        root.addView(TextView(this).apply {
+            text = getString(R.string.cancel)
+            setTextColor(Color.parseColor("#26C6DA"))
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.END
+            setPadding(12.dp(), 10.dp(), 6.dp(), 4.dp())
+            setOnClickListener { dialog.dismiss() }
+        })
+
+        dialog.setContentView(root)
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.90f).toInt(),
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        dialog.show()
+    }
+
+    private class ModeDiagramView(context: Context, private val mode: EditMode) : View(context) {
+        private val dp = resources.displayMetrics.density
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#7E848E")
+            style = Paint.Style.FILL
+        }
+        private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#38656A")
+            style = Paint.Style.FILL
+        }
+        private val warnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#A68285")
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * dp
+        }
+        private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#00BCD4")
+            style = Paint.Style.FILL
+            strokeWidth = 2.5f * dp
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val padY = 5f * dp
+            val r = 6f * dp
+            val barRect = RectF(2f * dp, padY, w - 2f * dp, h - padY)
+
+            when (mode) {
+                EditMode.TRIM -> {
+                    canvas.drawRoundRect(barRect, r, r, trackPaint)
+                    val x1 = w * 0.22f
+                    val x2 = w * 0.78f
+                    canvas.drawRect(x1, padY, x2, h - padY, accentPaint)
+                    canvas.drawRoundRect(barRect, r, r, borderPaint)
+                    canvas.drawLine(x1, padY, x1, h - padY, handlePaint)
+                    canvas.drawLine(x2, padY, x2, h - padY, handlePaint)
+                    canvas.drawCircle(x1, padY, 3.5f * dp, handlePaint)
+                    canvas.drawCircle(x1, h - padY, 3.5f * dp, handlePaint)
+                    canvas.drawCircle(x2, padY, 3.5f * dp, handlePaint)
+                    canvas.drawCircle(x2, h - padY, 3.5f * dp, handlePaint)
+                }
+                EditMode.CROP -> {
+                    canvas.drawRoundRect(barRect, r, r, trackPaint)
+                    val cropRect = RectF(w * 0.30f, padY + 3f * dp, w * 0.70f, h - padY - 3f * dp)
+                    canvas.drawRect(cropRect, accentPaint)
+                    canvas.drawRect(cropRect, handlePaint.apply { style = Paint.Style.STROKE })
+                    handlePaint.style = Paint.Style.FILL
+                    canvas.drawRoundRect(barRect, r, r, borderPaint)
+                }
+                EditMode.MERGE -> {
+                    val seg1 = RectF(2f * dp, padY, w * 0.46f, h - padY)
+                    val seg2 = RectF(w * 0.54f, padY, w - 2f * dp, h - padY)
+                    canvas.drawRoundRect(seg1, r, r, accentPaint)
+                    canvas.drawRoundRect(seg1, r, r, borderPaint)
+                    canvas.drawRoundRect(seg2, r, r, accentPaint)
+                    canvas.drawRoundRect(seg2, r, r, borderPaint)
+                }
+                EditMode.SILENCE -> {
+                    canvas.drawRoundRect(barRect, r, r, accentPaint)
+                    canvas.drawRect(w * 0.20f, padY, w * 0.38f, h - padY, warnPaint)
+                    canvas.drawRect(w * 0.60f, padY, w * 0.78f, h - padY, warnPaint)
+                    canvas.drawRoundRect(barRect, r, r, borderPaint)
+                }
+                EditMode.SPLIT -> {
+                    canvas.drawRoundRect(barRect, r, r, accentPaint)
+                    canvas.drawRoundRect(barRect, r, r, borderPaint)
+                    for (i in 1..3) {
+                        val x = w * (i / 4f)
+                        canvas.drawLine(x, padY, x, h - padY, handlePaint)
+                    }
+                }
+            }
+        }
     }
 
     private fun initPlayer() {
         exoPlayer = ExoPlayer.Builder(this).build().also { player ->
             playerView.player = player
+            player.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY && player.duration > 0L) {
+                        if (selectedVideos.size == 1 && player.duration != currentDurationMs) {
+                            currentDurationMs = player.duration
+                            timelineTrimView.setDurationAndRange(currentDurationMs, 0L, currentDurationMs)
+                            syncInputsFromMs(0L, currentDurationMs)
+                        }
+                    }
+                }
+            })
+        }
+    }
+
+    private fun onVideosUpdated() {
+        statusText.text = getString(R.string.status_selected, selectedVideos.size)
+        val firstUri = selectedVideos.firstOrNull()
+        if (firstUri != null) {
+            val (dur, fps) = readVideoMetadata(firstUri)
+            currentDurationMs = max(1000L, dur)
+            currentFps = fps.coerceIn(15, 120)
+            timelineTrimView.setDurationAndRange(currentDurationMs, 0L, currentDurationMs)
+            syncInputsFromMs(0L, currentDurationMs)
+        }
+        updateMergePreview()
+        rebuildMergeOrderList()
+    }
+
+    private fun readVideoMetadata(uri: Uri): Pair<Long, Int> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(this, uri)
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 30_000L
+            val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                ?.toFloatOrNull()?.roundToInt() ?: 30
+            dur to (if (fps > 0) fps else 30)
+        } catch (_: Exception) {
+            30_000L to 30
+        } finally {
+            retriever.release()
         }
     }
 
@@ -367,15 +1004,176 @@ class MainActivity : AppCompatActivity() {
         player.prepare()
     }
 
+    private fun rebuildMergeOrderList() {
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+        mergeOrderListContainer.removeAllViews()
+
+        selectedVideos.forEachIndexed { index, uri ->
+            val rowBg = GradientDrawable().apply {
+                setColor(Color.parseColor("#14191F"))
+                cornerRadius = 10.dp().toFloat()
+                setStroke(1.dp(), Color.parseColor("#2E3843"))
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rowBg
+                setPadding(10.dp(), 8.dp(), 8.dp(), 8.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 6.dp() }
+            }
+
+            row.addView(TextView(this).apply {
+                text = "${index + 1}º"
+                setTextColor(Color.parseColor("#26C6DA"))
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = LinearLayout.LayoutParams(30.dp(), LinearLayout.LayoutParams.WRAP_CONTENT)
+            })
+
+            row.addView(TextView(this).apply {
+                text = resolveDisplayName(uri, index + 1)
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+
+            fun makeOrderBtn(symbol: String, enabled: Boolean, color: String, action: () -> Unit): TextView {
+                return TextView(this).apply {
+                    text = symbol
+                    setTextColor(if (enabled) Color.parseColor(color) else Color.parseColor("#475569"))
+                    textSize = 16f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setPadding(8.dp(), 4.dp(), 8.dp(), 4.dp())
+                    isEnabled = enabled
+                    setOnClickListener { action() }
+                }
+            }
+
+            row.addView(makeOrderBtn("↑", index > 0, "#26C6DA") {
+                val moved = selectedVideos.removeAt(index)
+                selectedVideos.add(index - 1, moved)
+                updateMergePreview()
+                rebuildMergeOrderList()
+            })
+
+            row.addView(makeOrderBtn("↓", index < selectedVideos.lastIndex, "#26C6DA") {
+                val moved = selectedVideos.removeAt(index)
+                selectedVideos.add(index + 1, moved)
+                updateMergePreview()
+                rebuildMergeOrderList()
+            })
+
+            row.addView(makeOrderBtn("✕", true, "#EF5350") {
+                selectedVideos.removeAt(index)
+                statusText.text = if (selectedVideos.isEmpty()) {
+                    getString(R.string.status_initial)
+                } else {
+                    getString(R.string.status_selected, selectedVideos.size)
+                }
+                updateMergePreview()
+                rebuildMergeOrderList()
+            })
+
+            mergeOrderListContainer.addView(row)
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri, fallbackIndex: Int): String {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: "Vídeo $fallbackIndex"
+        } catch (_: Exception) {
+            "Vídeo $fallbackIndex"
+        }
+    }
+
+    private fun markStartFromPlayback() {
+        val player = exoPlayer
+        if (player == null || selectedVideos.isEmpty()) {
+            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pos = player.currentPosition.coerceIn(0L, max(0L, currentDurationMs - 100L))
+        val newEnd = if (timelineTrimView.endMs <= pos + 100L) currentDurationMs else timelineTrimView.endMs
+        timelineTrimView.updateRange(pos, newEnd, notify = false)
+        syncInputsFromMs(pos, newEnd)
+        Toast.makeText(this, getString(R.string.toast_marked_start, formatTimeCode(pos)), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun markEndFromPlayback() {
+        val player = exoPlayer
+        if (player == null || selectedVideos.isEmpty()) {
+            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pos = player.currentPosition.coerceIn(100L, currentDurationMs)
+        val newStart = if (timelineTrimView.startMs >= pos - 100L) 0L else timelineTrimView.startMs
+        timelineTrimView.updateRange(newStart, pos, notify = false)
+        syncInputsFromMs(newStart, pos)
+        Toast.makeText(this, getString(R.string.toast_marked_end, formatTimeCode(pos)), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun formatTimeCode(ms: Long): String {
+        val totalSec = ms / 1000L
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        val remMs = ms % 1000L
+        val frame = ((remMs * currentFps) / 1000L).toInt().coerceIn(0, currentFps - 1)
+        return String.format("%02d:%02d:%02d", mins, secs, frame)
+    }
+
+    private fun syncInputsFromMs(startMs: Long, endMs: Long) {
+        isUpdatingTimeFields = true
+        val sTotalSec = startMs / 1000L
+        val sMin = sTotalSec / 60L
+        val sSec = sTotalSec % 60L
+        val sFr = (((startMs % 1000L) * currentFps) / 1000L).toInt().coerceIn(0, currentFps - 1)
+        startMinInput.setText(String.format("%02d", sMin))
+        startSecInput.setText(String.format("%02d", sSec))
+        startFrameInput.setText(String.format("%02d", sFr))
+
+        val eTotalSec = endMs / 1000L
+        val eMin = eTotalSec / 60L
+        val eSec = eTotalSec % 60L
+        val eFr = (((endMs % 1000L) * currentFps) / 1000L).toInt().coerceIn(0, currentFps - 1)
+        endMinInput.setText(String.format("%02d", eMin))
+        endSecInput.setText(String.format("%02d", eSec))
+        endFrameInput.setText(String.format("%02d", eFr))
+        isUpdatingTimeFields = false
+    }
+
+    private fun readStartMsFromInputs(): Long {
+        val m = startMinInput.text.toString().toLongOrNull() ?: 0L
+        val s = startSecInput.text.toString().toLongOrNull() ?: 0L
+        val f = startFrameInput.text.toString().toLongOrNull() ?: 0L
+        val frameMs = ((f * 1000L) / max(1, currentFps))
+        return (m * 60_000L) + (s * 1000L) + frameMs
+    }
+
+    private fun readEndMsFromInputs(): Long {
+        val m = endMinInput.text.toString().toLongOrNull() ?: 0L
+        val s = endSecInput.text.toString().toLongOrNull() ?: 0L
+        val f = endFrameInput.text.toString().toLongOrNull() ?: 0L
+        val frameMs = ((f * 1000L) / max(1, currentFps))
+        return (m * 60_000L) + (s * 1000L) + frameMs
+    }
+
     private fun currentCropConfig(): CropConfig {
         val preset = CropPreset.entries[cropSpinner.selectedItemPosition]
         if (preset != CropPreset.FREE) {
             return CropConfig(preset = preset)
         }
-        val left = cropLeftInput.text.toString().toFloatOrNull() ?: 0f
-        val right = cropRightInput.text.toString().toFloatOrNull() ?: 100f
-        val top = cropTopInput.text.toString().toFloatOrNull() ?: 0f
-        val bottom = cropBottomInput.text.toString().toFloatOrNull() ?: 100f
+        val left = cropLeftInput.text.toString().toFloatOrNull() ?: (cropOverlayView.leftFrac * 100f)
+        val right = cropRightInput.text.toString().toFloatOrNull() ?: (cropOverlayView.rightFrac * 100f)
+        val top = cropTopInput.text.toString().toFloatOrNull() ?: (cropOverlayView.topFrac * 100f)
+        val bottom = cropBottomInput.text.toString().toFloatOrNull() ?: (cropOverlayView.bottomFrac * 100f)
         return CropConfig(
             preset = CropPreset.FREE,
             leftPercent = left,
@@ -396,40 +1194,31 @@ class MainActivity : AppCompatActivity() {
             if (sharedUri != null) {
                 selectedVideos.clear()
                 selectedVideos.add(sharedUri)
-                statusText.text = getString(R.string.status_selected, selectedVideos.size)
-                updateMergePreview()
+                onVideosUpdated()
             }
         }
     }
 
-    private fun getMoviesDir(): File {
-        val moviesDir = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir
-        if (!moviesDir.exists()) {
-            moviesDir.mkdirs()
-        }
-        return moviesDir
-    }
-
     private fun performTrim(uri: Uri) {
-        val startSec = trimStartInput.text.toString().toDoubleOrNull() ?: 0.0
-        val endSec = trimEndInput.text.toString().toDoubleOrNull() ?: 0.0
-        if (startSec < 0.0 || endSec <= startSec) {
+        val startMs = readStartMsFromInputs()
+        val endMs = readEndMsFromInputs()
+        if (startMs < 0L || endMs <= startMs) {
             Toast.makeText(this, getString(R.string.toast_invalid_time), Toast.LENGTH_SHORT).show()
             return
         }
 
-        val outputFile = File(getMoviesDir(), "corte_${System.currentTimeMillis()}.mp4")
-        val crop = currentCropConfig()
+        val fileName = "corte_${System.currentTimeMillis()}.mp4"
+        val workFile = StorageHelper.prepareWorkFile(this, fileName)
         statusText.text = getString(R.string.status_trimming)
 
         lifecycleScope.launch {
             val trimmer = VideoTrimmer(this@MainActivity)
             val result = trimmer.trim(
                 inputUri = uri,
-                startMs = (startSec * 1000.0).toLong(),
-                endMs = (endSec * 1000.0).toLong(),
-                outputPath = outputFile.absolutePath,
-                cropConfig = crop,
+                startMs = startMs,
+                endMs = endMs,
+                outputPath = workFile.absolutePath,
+                cropConfig = null,
                 onProgress = { progress ->
                     runOnUiThread {
                         statusText.text = getString(R.string.status_trim_progress, progress)
@@ -437,10 +1226,55 @@ class MainActivity : AppCompatActivity() {
                 }
             )
 
+            val finalResult = result.fold(
+                onSuccess = { StorageHelper.finalizeFile(this@MainActivity, workFile, fileName) },
+                onFailure = { Result.failure(it) }
+            )
+
             runOnUiThread {
-                result.onSuccess { path ->
-                    statusText.text = getString(R.string.status_trim_done, path)
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_saved, path), Toast.LENGTH_LONG).show()
+                finalResult.onSuccess { saved ->
+                    statusText.text = getString(R.string.status_trim_done, saved)
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_saved, saved), Toast.LENGTH_LONG).show()
+                }.onFailure { error ->
+                    statusText.text = getString(R.string.status_failed, error.localizedMessage ?: error.toString())
+                }
+            }
+        }
+    }
+
+    private fun performCropOnly(uri: Uri) {
+        val crop = currentCropConfig()
+        if (!crop.isActive()) {
+            Toast.makeText(this, getString(R.string.toast_choose_crop), Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val fileName = "crop_${System.currentTimeMillis()}.mp4"
+        val workFile = StorageHelper.prepareWorkFile(this, fileName)
+        statusText.text = getString(R.string.status_cropping)
+
+        lifecycleScope.launch {
+            val cropper = VideoCropper(this@MainActivity)
+            val result = cropper.crop(
+                inputUri = uri,
+                outputPath = workFile.absolutePath,
+                cropConfig = crop,
+                onProgress = { progress ->
+                    runOnUiThread {
+                        statusText.text = getString(R.string.status_crop_progress, progress)
+                    }
+                }
+            )
+
+            val finalResult = result.fold(
+                onSuccess = { StorageHelper.finalizeFile(this@MainActivity, workFile, fileName) },
+                onFailure = { Result.failure(it) }
+            )
+
+            runOnUiThread {
+                finalResult.onSuccess { saved ->
+                    statusText.text = getString(R.string.status_crop_done, saved)
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_saved, saved), Toast.LENGTH_LONG).show()
                 }.onFailure { error ->
                     statusText.text = getString(R.string.status_failed, error.localizedMessage ?: error.toString())
                 }
@@ -449,16 +1283,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun performMerge() {
-        val outputFile = File(getMoviesDir(), "juncao_${System.currentTimeMillis()}.mp4")
-        val crop = currentCropConfig()
+        val fileName = "juncao_${System.currentTimeMillis()}.mp4"
+        val workFile = StorageHelper.prepareWorkFile(this, fileName)
         statusText.text = getString(R.string.status_merging)
 
         lifecycleScope.launch {
             val merger = VideoMerger(this@MainActivity)
             val result = merger.merge(
                 inputUris = selectedVideos.toList(),
-                outputPath = outputFile.absolutePath,
-                cropConfig = crop,
+                outputPath = workFile.absolutePath,
+                cropConfig = null,
                 onProgress = { progress ->
                     runOnUiThread {
                         statusText.text = getString(R.string.status_merge_progress, progress)
@@ -466,10 +1300,15 @@ class MainActivity : AppCompatActivity() {
                 }
             )
 
+            val finalResult = result.fold(
+                onSuccess = { StorageHelper.finalizeFile(this@MainActivity, workFile, fileName) },
+                onFailure = { Result.failure(it) }
+            )
+
             runOnUiThread {
-                result.onSuccess { path ->
-                    statusText.text = getString(R.string.status_merge_done, path)
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_saved, path), Toast.LENGTH_LONG).show()
+                finalResult.onSuccess { saved ->
+                    statusText.text = getString(R.string.status_merge_done, saved)
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_saved, saved), Toast.LENGTH_LONG).show()
                 }.onFailure { error ->
                     statusText.text = getString(R.string.status_failed, error.localizedMessage ?: error.toString())
                 }
@@ -478,16 +1317,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun performSilenceRemoval(uri: Uri) {
-        val outputFile = File(getMoviesDir(), "sem_silencio_${System.currentTimeMillis()}.mp4")
-        val crop = currentCropConfig()
+        val fileName = "sem_silencio_${System.currentTimeMillis()}.mp4"
+        val workFile = StorageHelper.prepareWorkFile(this, fileName)
         statusText.text = getString(R.string.status_analyzing_audio)
 
         lifecycleScope.launch {
             val remover = SilenceRemover(this@MainActivity)
             val result = remover.removeSilence(
                 inputUri = uri,
-                outputPath = outputFile.absolutePath,
-                cropConfig = crop,
+                outputPath = workFile.absolutePath,
+                cropConfig = null,
                 onProgress = { progress ->
                     runOnUiThread {
                         statusText.text = getString(R.string.status_silence_progress, progress)
@@ -495,10 +1334,15 @@ class MainActivity : AppCompatActivity() {
                 }
             )
 
+            val finalResult = result.fold(
+                onSuccess = { StorageHelper.finalizeFile(this@MainActivity, workFile, fileName) },
+                onFailure = { Result.failure(it) }
+            )
+
             runOnUiThread {
-                result.onSuccess { path ->
-                    statusText.text = getString(R.string.status_silence_done, path)
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_saved, path), Toast.LENGTH_LONG).show()
+                finalResult.onSuccess { saved ->
+                    statusText.text = getString(R.string.status_silence_done, saved)
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_saved, saved), Toast.LENGTH_LONG).show()
                 }.onFailure { error ->
                     statusText.text = getString(R.string.status_failed, error.localizedMessage ?: error.toString())
                 }
@@ -519,8 +1363,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val outDir = getMoviesDir()
-        val crop = currentCropConfig()
+        val hasCustomFolder = StorageHelper.getOutputFolderUri(this) != null
+        val workDir = if (hasCustomFolder) File(cacheDir, "split_${System.currentTimeMillis()}") else StorageHelper.getDefaultMoviesDir(this)
         statusText.text = getString(R.string.status_splitting)
 
         lifecycleScope.launch {
@@ -528,8 +1372,8 @@ class MainActivity : AppCompatActivity() {
             val result = splitter.split(
                 inputUri = uri,
                 segmentDurationSec = durationSec,
-                outputDir = outDir,
-                cropConfig = crop,
+                outputDir = workDir,
+                cropConfig = null,
                 onSegmentProgress = { part, total, overall ->
                     runOnUiThread {
                         statusText.text = getString(R.string.status_split_progress, part, total, overall)
@@ -537,14 +1381,25 @@ class MainActivity : AppCompatActivity() {
                 }
             )
 
+            val finalResult = result.fold(
+                onSuccess = { paths ->
+                    if (hasCustomFolder) {
+                        paths.forEach { p ->
+                            val f = File(p)
+                            StorageHelper.finalizeFile(this@MainActivity, f, f.name)
+                        }
+                        workDir.deleteRecursively()
+                    }
+                    Result.success(paths.size)
+                },
+                onFailure = { Result.failure(it) }
+            )
+
             runOnUiThread {
-                result.onSuccess { paths ->
-                    statusText.text = getString(R.string.status_split_done, paths.size, outDir.absolutePath)
-                    Toast.makeText(
-                        this@MainActivity,
-                        getString(R.string.toast_saved, outDir.absolutePath),
-                        Toast.LENGTH_LONG
-                    ).show()
+                finalResult.onSuccess { count ->
+                    val folderLabel = StorageHelper.getFolderDisplayName(this@MainActivity)
+                    statusText.text = getString(R.string.status_split_done, count, folderLabel)
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_saved, folderLabel), Toast.LENGTH_LONG).show()
                 }.onFailure { error ->
                     statusText.text = getString(R.string.status_failed, error.localizedMessage ?: error.toString())
                 }
@@ -571,13 +1426,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        uiHandler.post(playbackTicker)
+    }
+
     override fun onStop() {
         super.onStop()
+        uiHandler.removeCallbacks(playbackTicker)
         exoPlayer?.pause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        uiHandler.removeCallbacks(playbackTicker)
         exoPlayer?.release()
         exoPlayer = null
     }

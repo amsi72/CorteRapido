@@ -3,8 +3,29 @@
     <string name="app_name">Corte Rápido</string>
     <string name="about_title">Sobre</string>
     <string name="select_videos">Selecionar vídeos</string>
-    <string name="preview_title">Prévia da sequência / junção</string>
-    <string name="preview_empty">Selecione um ou mais vídeos para visualizar a prévia</string>
+    <string name="choose_folder">Pasta de destino</string>
+    <string name="folder_label">Destino: %1$s</string>
+    <string name="folder_default_name">Movies (padrão)</string>
+    <string name="folder_custom_name">Pasta selecionada</string>
+    <string name="folder_updated">Pasta de destino definida: %1$s</string>
+
+    <string name="preview_title">Prévia</string>
+    <string name="preview_empty">Selecione um ou mais vídeos para começar</string>
+
+    <string name="edit_mode_dialog_title">Escolha o modo de edição</string>
+    <string name="edit_mode_change">Modo: %1$s</string>
+    <string name="cancel">Cancelar</string>
+
+    <string name="mode_trim_title">Recorte Direto</string>
+    <string name="mode_trim_desc">Mantém o trecho escolhido na barra visual ou por tempo exato</string>
+    <string name="mode_crop_title">Enquadrar (Crop)</string>
+    <string name="mode_crop_desc">Recorta a área visual do vídeo sem precisar cortar o tempo</string>
+    <string name="mode_merge_title">Unir Vídeos</string>
+    <string name="mode_merge_desc">Combina vários clipes na sequência exata que você definir</string>
+    <string name="mode_silence_title">Limpar Silêncios</string>
+    <string name="mode_silence_desc">Detecta e remove pausas silenciosas automaticamente</string>
+    <string name="mode_split_title">Fatiar em Partes</string>
+    <string name="mode_split_desc">Divide o vídeo em blocos de 10s a 90s ou tempo livre</string>
 
     <string name="section_crop">Enquadramento (Crop)</string>
     <string name="crop_original">Original (sem crop)</string>
@@ -14,19 +35,34 @@
     <string name="crop_4_5">Retrato (4:5)</string>
     <string name="crop_4_3">Clássico (4:3)</string>
     <string name="crop_3_4">Vertical clássico (3:4)</string>
-    <string name="crop_free">Ajuste livre (%)</string>
+    <string name="crop_free">Ajuste livre (manual)</string>
+    <string name="crop_drag_hint">Arraste o retângulo ciano sobre a prévia para selecionar a área exata</string>
     <string name="crop_left_hint">Esq (%)</string>
     <string name="crop_right_hint">Dir (%)</string>
     <string name="crop_top_hint">Topo (%)</string>
     <string name="crop_bottom_hint">Base (%)</string>
+    <string name="apply_crop_only">Aplicar Crop no Vídeo</string>
+    <string name="status_cropping">Aplicando enquadramento…</string>
+    <string name="status_crop_progress">Progresso do crop: %1$d%%</string>
+    <string name="status_crop_done">Enquadramento concluído: %1$s</string>
+    <string name="toast_choose_crop">Selecione um formato ou ajuste a área de crop</string>
 
-    <string name="section_trim">Cortar trecho</string>
-    <string name="trim_start_hint">Início (s)</string>
-    <string name="trim_end_hint">Fim (s)</string>
+    <string name="section_trim">Cortar</string>
+    <string name="trim_start_label">Início</string>
+    <string name="trim_end_label">Fim</string>
+    <string name="unit_min">Min</string>
+    <string name="unit_sec">Seg</string>
+    <string name="unit_frame">Fr</string>
+    <string name="mark_start_now">Marcar Início</string>
+    <string name="mark_end_now">Marcar Fim</string>
+    <string name="live_time_label">Atual: %1$s (%2$dfps)</string>
+    <string name="btn_cut_short">Cortar</string>
+    <string name="btn_merge_short">Juntar</string>
     <string name="trim_first_video">Cortar primeiro vídeo</string>
 
-    <string name="section_merge">Junção de vídeos</string>
-    <string name="merge_videos">Juntar todos os vídeos selecionados</string>
+    <string name="section_merge">Sequência da junção</string>
+    <string name="merge_order_hint">Defina a ordem dos vídeos (1º, 2º, 3º…) antes de juntar:</string>
+    <string name="merge_videos">Juntar na ordem selecionada</string>
 
     <string name="section_silence">Corte automático de silêncios</string>
     <string name="remove_silence_btn">Remover silêncios automaticamente</string>
@@ -57,6 +93,8 @@
     <string name="toast_invalid_time">Informe tempos válidos (fim maior que início)</string>
     <string name="toast_invalid_split">Informe uma duração válida maior que 0 segundos</string>
     <string name="toast_saved">Salvo em: %1$s</string>
+    <string name="toast_marked_start">Início marcado em %1$s</string>
+    <string name="toast_marked_end">Fim marcado em %1$s</string>
 
     <string name="about_version">Versão %1$s (%2$d)</string>
     <string name="about_github">GitHub</string>
@@ -76,12 +114,11 @@
 • A conexão com a internet é usada apenas quando você verifica atualizações no GitHub Releases.</string>
     <string name="about_changelog">v1.0 (1)
 • Lançamento inicial do Corte Rápido
-• Corte de vídeo com tempos personalizáveis
-• Junção de múltiplos vídeos com prévia embutida
-• Crop livre e formatos predefinidos (16:9, 9:16, 1:1, 4:5, 4:3, 3:4)
-• Corte automático de silêncios
-• Divisão em partes (10s a 90s ou tempo personalizado)
-• Atualização direta sem necessidade de desinstalar</string>
+• Corte visual na linha do tempo, marcação durante o play e tempo exato (min:seg:frame)
+• Crop independente com seleção manual na prévia e formatos predefinidos
+• Junção de múltiplos vídeos com ordenação e prévia embutida
+• Corte automático de silêncios e divisão em partes (10s a 90s ou personalizado)
+• Escolha da pasta de destino e atualização direta sem desinstalar</string>
     <string name="update_checking">Verificando atualizações…</string>
     <string name="update_up_to_date">Você já está usando a versão mais recente (%1$s).</string>
     <string name="update_available_title">Nova versão disponível: %1$s</string>
