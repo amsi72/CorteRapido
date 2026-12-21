@@ -24,7 +24,14 @@ import kotlin.math.roundToInt
 
 class CompressionSettingsActivity : AppCompatActivity() {
 
-    private val resolutionValues = listOf(0, 1080, 720, 480, 360)
+    private val resolutionValues = listOf(
+        CompressionConfig.RESOLUTION_AUTO,
+        CompressionConfig.RESOLUTION_KEEP_ORIGINAL,
+        1080,
+        720,
+        480,
+        360
+    )
     private val fpsValues = listOf(0, 60, 30, 24)
     private val audioValues = listOf(64, 96, 128, 192, 256)
 
@@ -217,7 +224,8 @@ class CompressionSettingsActivity : AppCompatActivity() {
         // Resolution
         content.addView(makeSectionLabel(R.string.compress_resolution_label))
         val resLabels = listOf(
-            getString(R.string.compress_original_auto),
+            getString(R.string.compress_res_auto),
+            getString(R.string.compress_res_keep_original),
             "1080p",
             "720p",
             "480p",

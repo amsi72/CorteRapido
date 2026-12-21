@@ -1339,7 +1339,11 @@ class MainActivity : AppCompatActivity() {
         val cfg = CompressionPrefs.load(this)
         compressTargetValueText.text = getString(R.string.compress_target_value, cfg.targetSizeMb)
         val firstUri = selectedVideos.firstOrNull()
-        val resText = if (cfg.maxHeight > 0) "${cfg.maxHeight}p" else getString(R.string.compress_auto_short)
+        val resText = when {
+            cfg.maxHeight == CompressionConfig.RESOLUTION_KEEP_ORIGINAL -> getString(R.string.compress_original_short)
+            cfg.maxHeight > 0 -> "${cfg.maxHeight}p"
+            else -> getString(R.string.compress_auto_short)
+        }
         val fpsText = if (cfg.targetFps > 0) "${cfg.targetFps}fps" else getString(R.string.compress_auto_short)
         val audioText = if (cfg.removeAudio) getString(R.string.compress_no_audio_short) else "${cfg.audioBitrateKbps}k"
         val baseLine = "${cfg.codec.tag.uppercase()} • $resText • $fpsText • $audioText"

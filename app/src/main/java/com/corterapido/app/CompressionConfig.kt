@@ -38,7 +38,7 @@ data class CompressionConfig(
     val preset: CompressionPreset = CompressionPreset.MEDIUM,
     val targetSizeMb: Float = 10f,
     val codec: VideoCodecOption = VideoCodecOption.H264,
-    val maxHeight: Int = 0, // 0 = original / auto
+    val maxHeight: Int = RESOLUTION_AUTO, // 0 = auto, -1 = manter original, >0 = limite em px
     val targetFps: Int = 0, // 0 = original / auto
     val audioBitrateKbps: Int = 128,
     val removeAudio: Boolean = false,
@@ -49,6 +49,11 @@ data class CompressionConfig(
     val fileNamePattern: String = "{name}_{preset}_{codec}",
     val deleteOriginalAfter: Boolean = false
 ) {
+    companion object {
+        const val RESOLUTION_AUTO = 0
+        const val RESOLUTION_KEEP_ORIGINAL = -1
+    }
+
     fun effectiveScale(): Float = when (preset) {
         CompressionPreset.HIGH -> highScale.coerceIn(0.15f, 0.95f)
         CompressionPreset.MEDIUM -> mediumScale.coerceIn(0.10f, 0.85f)
@@ -120,11 +125,12 @@ data class CompressionConfig(
         }
 
         // Resolution & FPS: respect user-locked values; auto-adjust only unlocked dimensions
+        val keepOriginalRes = maxHeight == RESOLUTION_KEEP_ORIGINAL
         var finalHeight: Int? = if (maxHeight > 0 && (orientedH <= 0 || maxHeight < orientedH)) maxHeight else null
         var finalFps: Int? = if (targetFps > 0 && targetFps < srcFps) targetFps else null
 
         if (autoAdjust) {
-            if (finalHeight == null && orientedH > 0) {
+            if (!keepOriginalRes && finalHeight == null && orientedH > 0) {
                 val suggestedHeight = when {
                     desiredVideoBps < 450_000 -> 360
                     desiredVideoBps < 900_000 -> 480
@@ -143,7 +149,7 @@ data class CompressionConfig(
             } else if (finalFps == null && srcFps > 24 && desiredVideoBps < 550_000) {
                 finalFps = 24
             }
-        } else if (finalHeight == null && preset != CompressionPreset.TARGET_SIZE && orientedH > 0) {
+        } else if (!keepOriginalRes && finalHeight == null && preset != CompressionPreset.TARGET_SIZE && orientedH > 0) {
             val presetCap = preset.defaultMaxHeight
             if (presetCap > 0 && presetCap < orientedH) {
                 finalHeight = presetCap
