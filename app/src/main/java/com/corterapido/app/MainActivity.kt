@@ -28,6 +28,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
@@ -48,15 +49,18 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -68,6 +72,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -78,7 +83,8 @@ class MainActivity : AppCompatActivity() {
         CROP(R.string.mode_crop_title, R.string.mode_crop_short, R.string.mode_crop_desc, R.drawable.ic_crop),
         MERGE(R.string.mode_merge_title, R.string.mode_merge_short, R.string.mode_merge_desc, R.drawable.ic_merge),
         SILENCE(R.string.mode_silence_title, R.string.mode_silence_short, R.string.mode_silence_desc, R.drawable.ic_silence),
-        SPLIT(R.string.mode_split_title, R.string.mode_split_short, R.string.mode_split_desc, R.drawable.ic_split)
+        SPLIT(R.string.mode_split_title, R.string.mode_split_short, R.string.mode_split_desc, R.drawable.ic_split),
+        COMPRESS(R.string.mode_compress_title, R.string.mode_compress_short, R.string.mode_compress_desc, R.drawable.ic_compress)
     }
 
     private data class VideoMeta(val durationMs: Long, val fps: Int, val aspectRatio: Float)
@@ -104,6 +110,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TIME_ENABLED = "state_time_enabled"
         private const val KEY_CROP_ENABLED = "state_crop_enabled"
         private const val KEY_SILENCE_ENABLED = "state_silence_enabled"
+        private const val KEY_COMPRESS_ENABLED = "state_compress_enabled"
 
         private const val DEFAULT_VIDEO_RATIO = 16f / 9f
         private const val ACTION_LEAVE_CLOSE = "com.corterapido.app.ACTION_LEAVE_CLOSE"
@@ -122,6 +129,7 @@ class MainActivity : AppCompatActivity() {
     private var timeFilterEnabled: Boolean = false
     private var cropFilterEnabled: Boolean = false
     private var silenceFilterEnabled: Boolean = false
+    private var compressFilterEnabled: Boolean = false
     private var isUpdatingCropFields = false
     private var lastSelectedCropPresetIdx = CropPreset.ORIGINAL.ordinal
     private var isFullscreen = false
@@ -158,6 +166,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var filterTimeChip: TextView
     private lateinit var filterCropChip: TextView
     private lateinit var filterSilenceChip: TextView
+    private lateinit var filterCompressChip: TextView
     private lateinit var modePickerRow: LinearLayout
     private lateinit var activeModeButtonText: TextView
     private val modeChipViews = mutableMapOf<EditMode, LinearLayout>()
@@ -170,6 +179,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mergePanel: LinearLayout
     private lateinit var silencePanel: LinearLayout
     private lateinit var splitPanel: LinearLayout
+    private lateinit var compressPanel: LinearLayout
 
     // Trim controls
     private lateinit var timelineTrimView: TimelineTrimView
@@ -194,6 +204,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splitCustomInput: EditText
     private lateinit var splitUnitSpinner: Spinner
     private val splitPresets = listOf(10, 15, 20, 30, 45, 60, 90)
+
+    // Compress controls
+    private val compressPresetChips = mutableMapOf<CompressionPreset, TextView>()
+    private lateinit var compressTargetBox: LinearLayout
+    private lateinit var compressTargetValueText: TextView
+    private lateinit var compressTargetSeekBar: SeekBar
+    private lateinit var compressQuickTargetsRow: LinearLayout
+    private lateinit var compressSummaryText: TextView
+
+    private val deleteOriginalLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            Toast.makeText(this, getString(R.string.compress_original_deleted), Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private val leaveActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -254,6 +280,7 @@ class MainActivity : AppCompatActivity() {
             timeFilterEnabled = false
             cropFilterEnabled = false
             silenceFilterEnabled = false
+            compressFilterEnabled = false
             onVideosUpdated()
         }
     }
@@ -305,7 +332,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        // Top Bar (No app title; Save location + Select videos + Floating + 3-dots on the same row)
+        // Top Bar
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -389,15 +416,11 @@ class MainActivity : AppCompatActivity() {
             background = null
             setPadding(6.dp(), 6.dp(), 6.dp(), 6.dp())
             contentDescription = getString(R.string.menu_more_desc)
-            setOnClickListener {
-                suppressLeavePrompt = true
-                startActivity(Intent(this@MainActivity, AboutActivity::class.java))
-            }
+            setOnClickListener { showMainMenuDialog() }
         })
 
         mainUiLayout.addView(topBar)
 
-        // Discreet banner shown ONLY while processing is active
         processingBanner = TextView(this).apply {
             setBackgroundColor(Color.parseColor("#163254"))
             setTextColor(Color.parseColor("#90CAF9"))
@@ -409,7 +432,6 @@ class MainActivity : AppCompatActivity() {
         }
         mainUiLayout.addView(processingBanner)
 
-        // Single-screen non-scrolling container
         contentLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(8.dp(), 6.dp(), 8.dp(), 6.dp())
@@ -509,7 +531,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 1. Preview Wrapper (occupies remaining height; previewCard hugs exact video aspect ratio centered inside)
+        // 1. Preview Wrapper
         previewWrapper = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -555,7 +577,6 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        // TextureView-backed PlayerView so video renders reliably across portrait/landscape rotations
         playerView = LayoutInflater.from(this).inflate(R.layout.view_player, previewFrame, false) as PlayerView
         cropOverlayView = CropOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -582,7 +603,6 @@ class MainActivity : AppCompatActivity() {
         previewFrame.addView(cropOverlayView)
         previewHost.addView(previewFrame)
 
-        // Compact player control strip (Discreet real-time cut duration counter + Speed + Fullscreen)
         playerControlsStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -653,8 +673,6 @@ class MainActivity : AppCompatActivity() {
         playerControlsStrip.addView(speedBtn)
         playerControlsStrip.addView(fullscreenBtn)
 
-        // Trim Action Row right below the player (BOTH portrait and landscape):
-        // [✂ (Start, icon only) | ✂] mirrored (End, icon only) | ⏱ (Exact time, icon only) | Gerar Vídeo (no scissors icon, centered)
         trimActionRow = buildTrimActionRow(dp).apply {
             setPadding(0, 6.dp(), 0, 0)
         }
@@ -666,7 +684,7 @@ class MainActivity : AppCompatActivity() {
         previewWrapper.addView(previewCard)
         contentLayout.addView(previewWrapper)
 
-        // 2A. TRIM PANEL (Timeline only — exact time inputs moved to clock icon dialog)
+        // 2A. TRIM PANEL
         trimPanel = makeCard(6)
         timelineTrimView = TimelineTrimView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -811,7 +829,7 @@ class MainActivity : AppCompatActivity() {
         })
         contentLayout.addView(silencePanel)
 
-        // 2E. SPLIT PANEL (with Seconds / Minutes selector in Personalizado)
+        // 2E. SPLIT PANEL
         splitPanel = makeCard(6)
         val splitOptions = splitPresets.map { "${it}s" } + getString(R.string.split_custom_option)
         splitSpinner = Spinner(this).apply {
@@ -866,7 +884,140 @@ class MainActivity : AppCompatActivity() {
         })
         contentLayout.addView(splitPanel)
 
-        // 3. Bottom Mode Bar (ALL 5 modes visible simultaneously, zero horizontal scroll, centered text)
+        // 2F. COMPRESS PANEL (Compact: presets + logarithmic target size slider + Advanced button + Compress action)
+        compressPanel = makeCard(6)
+        val presetsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 5.dp() }
+        }
+        val presetEntries = listOf(
+            CompressionPreset.HIGH to R.string.compress_preset_high,
+            CompressionPreset.MEDIUM to R.string.compress_preset_medium,
+            CompressionPreset.LOW to R.string.compress_preset_low,
+            CompressionPreset.TARGET_SIZE to R.string.compress_preset_target
+        )
+        presetEntries.forEachIndexed { idx, (preset, labelRes) ->
+            val chip = TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(4.dp(), 5.dp(), 4.dp(), 5.dp())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < presetEntries.lastIndex) marginEnd = 4.dp()
+                }
+                setOnClickListener {
+                    val updated = CompressionPrefs.load(this@MainActivity).copy(preset = preset)
+                    CompressionPrefs.save(this@MainActivity, updated)
+                    compressFilterEnabled = true
+                    updateActiveFiltersUi()
+                    refreshCompressPanelUi()
+                }
+            }
+            compressPresetChips[preset] = chip
+            presetsBar.addView(chip)
+        }
+        compressPanel.addView(presetsBar)
+
+        compressTargetBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 0, 0, 4.dp())
+        }
+        val targetHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        compressTargetValueText = TextView(this).apply {
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#90CAF9"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        compressQuickTargetsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        targetHeader.addView(compressTargetValueText)
+        targetHeader.addView(compressQuickTargetsRow)
+        compressTargetBox.addView(targetHeader)
+
+        compressTargetSeekBar = SeekBar(this).apply {
+            max = 100
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val mb = CompressionPrefs.sliderProgressToMb(progress)
+                    val updated = CompressionPrefs.load(this@MainActivity).copy(
+                        preset = CompressionPreset.TARGET_SIZE,
+                        targetSizeMb = mb
+                    )
+                    CompressionPrefs.save(this@MainActivity, updated)
+                    compressFilterEnabled = true
+                    updateActiveFiltersUi()
+                    refreshCompressSummaryOnly()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        compressTargetBox.addView(compressTargetSeekBar)
+        compressPanel.addView(compressTargetBox)
+
+        compressSummaryText = TextView(this).apply {
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 11f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, 5.dp())
+        }
+        compressPanel.addView(compressSummaryText)
+
+        val compressActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val advBtn = makePillButton(
+            label = getString(R.string.compress_advanced_btn),
+            iconRes = null,
+            bgColor = "#1C2D42",
+            strokeColor = "#42A5F5",
+            verticalPadDp = 7
+        ) {
+            suppressLeavePrompt = true
+            startActivity(Intent(this@MainActivity, CompressionSettingsActivity::class.java))
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = 6.dp() }
+        }
+        val runCompressBtn = makePillButton(
+            label = getString(R.string.compress_run_btn),
+            iconRes = R.drawable.ic_compress,
+            bgColor = "#1E88E5",
+            verticalPadDp = 7
+        ) {
+            if (selectedVideos.isEmpty()) {
+                Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            } else {
+                performCompress()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        compressActionRow.addView(advBtn)
+        compressActionRow.addView(runCompressBtn)
+        compressPanel.addView(compressActionRow)
+        contentLayout.addView(compressPanel)
+
+        // 3. Bottom Mode Bar (6 modes + 4 combined filter chips)
         val modeBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -922,13 +1073,13 @@ class MainActivity : AppCompatActivity() {
         fun makeFilterChip(labelRes: Int, marginEndDp: Int, onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = getString(labelRes)
-                textSize = 10.5f
+                textSize = 10f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 textAlignment = View.TEXT_ALIGNMENT_CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                setPadding(4.dp(), 2.dp(), 4.dp(), 2.dp())
+                setPadding(3.dp(), 2.dp(), 3.dp(), 2.dp())
                 layoutParams = LinearLayout.LayoutParams(0, 24.dp(), 1f).apply {
                     if (marginEndDp > 0) marginEnd = marginEndDp.dp()
                 }
@@ -956,14 +1107,19 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, getString(R.string.toast_choose_crop), Toast.LENGTH_SHORT).show()
             }
         }
-        filterSilenceChip = makeFilterChip(R.string.active_filter_silence, 0) {
+        filterSilenceChip = makeFilterChip(R.string.active_filter_silence, 4) {
             silenceFilterEnabled = !silenceFilterEnabled
+            updateActiveFiltersUi()
+        }
+        filterCompressChip = makeFilterChip(R.string.active_filter_compress, 0) {
+            compressFilterEnabled = !compressFilterEnabled
             updateActiveFiltersUi()
         }
 
         activeFiltersRow.addView(filterTimeChip)
         activeFiltersRow.addView(filterCropChip)
         activeFiltersRow.addView(filterSilenceChip)
+        activeFiltersRow.addView(filterCompressChip)
         modeBar.addView(activeFiltersRow)
 
         val fixedModesRow = LinearLayout(this).apply {
@@ -973,19 +1129,19 @@ class MainActivity : AppCompatActivity() {
             val chipContainer = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(2.dp(), 5.dp(), 2.dp(), 5.dp())
+                setPadding(1.dp(), 5.dp(), 1.dp(), 5.dp())
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < EditMode.entries.lastIndex) marginEnd = 4.dp()
+                    if (idx < EditMode.entries.lastIndex) marginEnd = 3.dp()
                 }
                 setOnClickListener { switchEditMode(mode) }
             }
             val iconView = ImageView(this).apply {
                 setImageResource(mode.iconRes)
-                layoutParams = LinearLayout.LayoutParams(16.dp(), 16.dp()).apply { bottomMargin = 2.dp() }
+                layoutParams = LinearLayout.LayoutParams(15.dp(), 15.dp()).apply { bottomMargin = 2.dp() }
             }
             val lbl = TextView(this).apply {
                 text = getString(mode.shortRes)
-                textSize = 10.5f
+                textSize = 9.5f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 textAlignment = View.TEXT_ALIGNMENT_CENTER
@@ -1009,7 +1165,6 @@ class MainActivity : AppCompatActivity() {
         mainUiLayout.addView(contentLayout)
         rootStack.addView(mainUiLayout)
 
-        // Fullscreen Overlay Container
         fullscreenContainer = buildFullscreenOverlay(dp)
         fullscreenContainer.visibility = View.GONE
         rootStack.addView(fullscreenContainer)
@@ -1037,6 +1192,7 @@ class MainActivity : AppCompatActivity() {
             switchEditMode(EditMode.TRIM)
             handleIncomingIntent(intent)
         }
+        refreshCompressPanelUi()
         applyOrientationLayout(resources.configuration.orientation)
         maybeAutoCheckUpdates()
     }
@@ -1045,6 +1201,159 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun showMainMenuDialog() {
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        val containerBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#141E2B"))
+            cornerRadius = 18.dp().toFloat()
+            setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = containerBg
+            setPadding(14.dp(), 14.dp(), 14.dp(), 10.dp())
+        }
+
+        fun makeMenuItem(iconRes: Int, labelRes: Int, onClick: () -> Unit): LinearLayout {
+            val itemBg = GradientDrawable().apply {
+                setColor(Color.parseColor("#1A2636"))
+                cornerRadius = 12.dp().toFloat()
+                setStroke(1.dp(), Color.parseColor("#2B4162"))
+            }
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = itemBg
+                setPadding(14.dp(), 13.dp(), 14.dp(), 13.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 8.dp() }
+                setOnClickListener {
+                    dialog.dismiss()
+                    onClick()
+                }
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(iconRes)
+                    imageTintList = ColorStateList.valueOf(Color.parseColor("#64B5F6"))
+                    layoutParams = LinearLayout.LayoutParams(22.dp(), 22.dp()).apply {
+                        marginEnd = 14.dp()
+                    }
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = getString(labelRes)
+                    setTextColor(Color.WHITE)
+                    textSize = 15.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+            }
+        }
+
+        root.addView(makeMenuItem(R.drawable.ic_support, R.string.menu_support) {
+            suppressLeavePrompt = true
+            startActivity(Intent(this@MainActivity, SupportActivity::class.java))
+        })
+
+        root.addView(makeMenuItem(R.drawable.ic_info, R.string.about_title) {
+            suppressLeavePrompt = true
+            startActivity(Intent(this@MainActivity, AboutActivity::class.java))
+        })
+
+        dialog.setContentView(root)
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.80f).toInt().coerceAtMost(320.dp()),
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        dialog.show()
+    }
+
+    private fun refreshCompressPanelUi() {
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+        val cfg = CompressionPrefs.load(this)
+
+        compressPresetChips.forEach { (preset, chip) ->
+            val selected = preset == cfg.preset
+            val bg = GradientDrawable().apply {
+                setColor(Color.parseColor(if (selected) "#1E88E5" else "#141E2B"))
+                cornerRadius = 10.dp().toFloat()
+                setStroke(1.dp(), Color.parseColor(if (selected) "#64B5F6" else "#2B4162"))
+            }
+            chip.background = bg
+            chip.setTextColor(if (selected) Color.WHITE else Color.parseColor("#94A3B8"))
+        }
+
+        compressTargetBox.visibility = if (cfg.preset == CompressionPreset.TARGET_SIZE) View.VISIBLE else View.GONE
+        compressTargetSeekBar.progress = CompressionPrefs.mbToSliderProgress(cfg.targetSizeMb)
+
+        compressQuickTargetsRow.removeAllViews()
+        val quickTargets = CompressionPrefs.getQuickTargetsMb(this)
+        quickTargets.forEachIndexed { idx, mb ->
+            val pillBg = GradientDrawable().apply {
+                setColor(Color.parseColor("#1C2D42"))
+                cornerRadius = 8.dp().toFloat()
+                setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+            }
+            val btn = TextView(this).apply {
+                text = "${mb}MB"
+                setTextColor(Color.WHITE)
+                textSize = 10.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                background = pillBg
+                setPadding(7.dp(), 3.dp(), 7.dp(), 3.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx < quickTargets.lastIndex) marginEnd = 4.dp()
+                }
+                setOnClickListener {
+                    val updated = CompressionPrefs.load(this@MainActivity).copy(
+                        preset = CompressionPreset.TARGET_SIZE,
+                        targetSizeMb = mb.toFloat()
+                    )
+                    CompressionPrefs.save(this@MainActivity, updated)
+                    compressTargetSeekBar.progress = CompressionPrefs.mbToSliderProgress(mb.toFloat())
+                    compressFilterEnabled = true
+                    updateActiveFiltersUi()
+                    refreshCompressSummaryOnly()
+                }
+            }
+            compressQuickTargetsRow.addView(btn)
+        }
+
+        refreshCompressSummaryOnly()
+    }
+
+    private fun refreshCompressSummaryOnly() {
+        val cfg = CompressionPrefs.load(this)
+        compressTargetValueText.text = getString(R.string.compress_target_value, cfg.targetSizeMb)
+        val firstUri = selectedVideos.firstOrNull()
+        val resText = if (cfg.maxHeight > 0) "${cfg.maxHeight}p" else getString(R.string.compress_auto_short)
+        val fpsText = if (cfg.targetFps > 0) "${cfg.targetFps}fps" else getString(R.string.compress_auto_short)
+        val audioText = if (cfg.removeAudio) getString(R.string.compress_no_audio_short) else "${cfg.audioBitrateKbps}k"
+        val baseLine = "${cfg.codec.tag.uppercase()} • $resText • $fpsText • $audioText"
+        if (firstUri != null) {
+            val origBytes = StorageHelper.readFileSizeBytes(this, firstUri)
+            val plan = cfg.resolveForVideo(this, firstUri)
+            val estStr = CompressionPrefs.formatBytes(plan.estimatedBytes)
+            val origStr = CompressionPrefs.formatBytes(origBytes)
+            val warn = if (plan.warningMessage != null) " ⚠ ${plan.warningMessage}" else ""
+            compressSummaryText.text = "$baseLine\n${getString(R.string.compress_estimate_line, origStr, estStr)}$warn"
+        } else {
+            val savedTotal = CompressionPrefs.formatBytes(CompressionPrefs.getTotalSavedBytes(this))
+            compressSummaryText.text = "$baseLine • ${getString(R.string.compress_total_saved, savedTotal)}"
+        }
     }
 
     private fun buildTrimActionRow(dp: Float): LinearLayout {
@@ -1080,20 +1389,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // [✂ (Start, icon only)
         row.addView(makeIconActionBtn(R.drawable.ic_mark_start, R.string.mark_start_now, 52) {
             markStartFromPlayback()
         })
-        // ✂] mirrored (End, icon only)
         row.addView(makeIconActionBtn(R.drawable.ic_mark_end, R.string.mark_end_now, 52) {
             markEndFromPlayback()
         })
-        // ⏱ (Exact time dialog, icon only)
         row.addView(makeIconActionBtn(R.drawable.ic_clock, R.string.exact_time_dialog_title, 44) {
             showExactTimeDialog()
         })
 
-        // Gerar Vídeo (primary blue button, NO scissors icon, centered text)
         val generateBg = GradientDrawable().apply {
             setColor(Color.parseColor("#1E88E5"))
             cornerRadius = 12.dp().toFloat()
@@ -1219,7 +1524,6 @@ class MainActivity : AppCompatActivity() {
         fsTopStack.addView(topOverlay)
         fsColumn.addView(fsTopStack)
 
-        // Bottom bar right below the fullscreen video player
         val bottomOverlay = buildTrimActionRow(dp).apply {
             setBackgroundColor(Color.parseColor("#141E2B"))
             setPadding(14.dp(), 6.dp(), 14.dp(), 8.dp())
@@ -1251,7 +1555,6 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        // Rebind surface cleanly so video renders immediately after reparenting
         playerView.player = null
         playerView.player = player
         playerView.requestLayout()
@@ -1260,7 +1563,6 @@ class MainActivity : AppCompatActivity() {
         fullscreenSpeedBtn.text = formatSpeedShort(currentSpeed)
         fullscreenContainer.visibility = View.VISIBLE
         mainUiLayout.visibility = View.GONE
-        // Keep system auto-rotation (do not lock orientation)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -1461,16 +1763,74 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun resolveShareableUri(): Uri? {
+        VideoProcessingService.lastSavedUri?.let { return it }
+        val localPath = VideoProcessingService.lastSavedLocalPath ?: return null
+        val file = File(localPath)
+        if (!file.exists()) return null
+        return try {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun shareLastVideo() {
+        val shareUri = resolveShareableUri()
+        if (shareUri == null) {
+            Toast.makeText(this, getString(R.string.share_unavailable), Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            suppressLeavePrompt = true
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "video/mp4"
+                putExtra(Intent.EXTRA_STREAM, shareUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(shareIntent, getString(R.string.share_video)))
+        } catch (_: Exception) {
+            suppressLeavePrompt = false
+            Toast.makeText(this, getString(R.string.share_unavailable), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun requestDeleteOriginalIfEnabled() {
+        if (!VideoProcessingService.lastShouldOfferDeleteOriginal) return
+        val sources = VideoProcessingService.lastSourceUris
+        if (sources.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val mediaUris = sources.filter { it.authority == "media" }
+            if (mediaUris.isNotEmpty()) {
+                try {
+                    suppressLeavePrompt = true
+                    val pi = MediaStore.createDeleteRequest(contentResolver, mediaUris)
+                    deleteOriginalLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                } catch (_: Exception) {
+                    suppressLeavePrompt = false
+                }
+            }
+        }
+    }
+
     private fun showCompletionDialog(message: String) {
         if (isFinishing || isDestroyed) return
-        AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(this)
             .setTitle(R.string.done_dialog_title)
             .setMessage(message)
-            .setPositiveButton(R.string.ok, null)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                requestDeleteOriginalIfEnabled()
+            }
             .setNeutralButton(R.string.open_folder) { _, _ ->
                 openOutputFolder()
             }
-            .show()
+        if (resolveShareableUri() != null) {
+            builder.setNegativeButton(R.string.share_video) { _, _ ->
+                shareLastVideo()
+            }
+        }
+        builder.show()
+        refreshCompressSummaryOnly()
     }
 
     private fun openOutputFolder() {
@@ -1694,6 +2054,7 @@ class MainActivity : AppCompatActivity() {
         mergePanel.visibility = if (mode == EditMode.MERGE) View.VISIBLE else View.GONE
         silencePanel.visibility = if (mode == EditMode.SILENCE) View.VISIBLE else View.GONE
         splitPanel.visibility = if (mode == EditMode.SPLIT) View.VISIBLE else View.GONE
+        compressPanel.visibility = if (mode == EditMode.COMPRESS) View.VISIBLE else View.GONE
 
         cropOverlayView.visibility = if (mode == EditMode.CROP) View.VISIBLE else View.GONE
         if (mode == EditMode.CROP) {
@@ -1710,6 +2071,9 @@ class MainActivity : AppCompatActivity() {
         }
         if (mode == EditMode.MERGE) {
             rebuildMergeOrderList()
+        }
+        if (mode == EditMode.COMPRESS) {
+            refreshCompressPanelUi()
         }
         updateActiveFiltersUi()
         refreshCounterNow()
@@ -1732,6 +2096,7 @@ class MainActivity : AppCompatActivity() {
         styleChip(filterTimeChip, R.string.active_filter_time, timeFilterEnabled)
         styleChip(filterCropChip, R.string.active_filter_crop, cropFilterEnabled && currentCropConfig().isActive())
         styleChip(filterSilenceChip, R.string.active_filter_silence, silenceFilterEnabled)
+        styleChip(filterCompressChip, R.string.active_filter_compress, compressFilterEnabled)
     }
 
     private fun applyOrientationLayout(orientation: Int) {
@@ -1745,7 +2110,7 @@ class MainActivity : AppCompatActivity() {
         val cardPadH = if (isLandscape) 6.dp() else 8.dp()
         val cardPadV = if (isLandscape) 4.dp() else 6.dp()
         val cardBottom = if (isLandscape) 4.dp() else 6.dp()
-        listOf(previewCard, trimPanel, cropPanel, mergePanel, silencePanel, splitPanel).forEach { card ->
+        listOf(previewCard, trimPanel, cropPanel, mergePanel, silencePanel, splitPanel, compressPanel).forEach { card ->
             card.setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
             (card.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin = cardBottom
         }
@@ -1769,20 +2134,19 @@ class MainActivity : AppCompatActivity() {
         }
         activeFiltersRow.requestLayout()
 
-        // Hide secondary mode dropdown in landscape to maximize video area; 5 mode buttons stay visible
         modePickerRow.visibility = if (isLandscape) View.GONE else View.VISIBLE
 
         EditMode.entries.forEach { mode ->
             val chip = modeChipViews[mode] ?: return@forEach
             val icon = modeChipIcons[mode] ?: return@forEach
             chip.orientation = if (isLandscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            chip.setPadding(2.dp(), if (isLandscape) 4.dp() else 5.dp(), 2.dp(), if (isLandscape) 4.dp() else 5.dp())
+            chip.setPadding(1.dp(), if (isLandscape) 4.dp() else 5.dp(), 1.dp(), if (isLandscape) 4.dp() else 5.dp())
             icon.layoutParams = LinearLayout.LayoutParams(
-                if (isLandscape) 14.dp() else 16.dp(),
-                if (isLandscape) 14.dp() else 16.dp()
+                if (isLandscape) 13.dp() else 15.dp(),
+                if (isLandscape) 13.dp() else 15.dp()
             ).apply {
                 if (isLandscape) {
-                    marginEnd = 4.dp()
+                    marginEnd = 3.dp()
                     bottomMargin = 0
                 } else {
                     marginEnd = 0
@@ -1800,7 +2164,6 @@ class MainActivity : AppCompatActivity() {
             exitFullscreen()
         }
         applyOrientationLayout(newConfig.orientation)
-        // Preserve active video, playback state, crop frame, and cut markers seamlessly across portrait/landscape rotation
         playerView.requestLayout()
         cropOverlayView.invalidate()
         timelineTrimView.invalidate()
@@ -1990,6 +2353,14 @@ class MainActivity : AppCompatActivity() {
                         canvas.drawLine(x, padY, x, h - padY, handlePaint)
                     }
                 }
+                EditMode.COMPRESS -> {
+                    canvas.drawRoundRect(barRect, r, r, trackPaint)
+                    val smallRect = RectF(w * 0.28f, padY + 3f * dp, w * 0.72f, h - padY - 3f * dp)
+                    canvas.drawRoundRect(smallRect, r, r, accentPaint)
+                    canvas.drawRoundRect(smallRect, r, r, borderPaint)
+                    canvas.drawLine(w * 0.12f, h / 2f, w * 0.24f, h / 2f, handlePaint)
+                    canvas.drawLine(w * 0.88f, h / 2f, w * 0.76f, h / 2f, handlePaint)
+                }
             }
         }
     }
@@ -2043,6 +2414,7 @@ class MainActivity : AppCompatActivity() {
         updateMergePreview()
         rebuildMergeOrderList()
         updateActiveFiltersUi()
+        refreshCompressSummaryOnly()
         previewWrapper.post { updatePlayerAspectLayout() }
         refreshCounterNow()
     }
@@ -2277,6 +2649,7 @@ class MainActivity : AppCompatActivity() {
                 timeFilterEnabled = false
                 cropFilterEnabled = false
                 silenceFilterEnabled = false
+                compressFilterEnabled = false
                 onVideosUpdated()
             }
         }
@@ -2296,7 +2669,8 @@ class MainActivity : AppCompatActivity() {
         intent: Intent,
         forceTime: Boolean = false,
         forceCrop: Boolean = false,
-        forceSilence: Boolean = false
+        forceSilence: Boolean = false,
+        forceCompress: Boolean = false
     ) {
         val startMs = timelineTrimView.startMs
         val endMs = timelineTrimView.endMs
@@ -2318,10 +2692,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         intent.putExtra(VideoProcessingService.EXTRA_REMOVE_SILENCE, silenceFilterEnabled || forceSilence)
+        intent.putExtra(VideoProcessingService.EXTRA_APPLY_COMPRESS, compressFilterEnabled || forceCompress)
     }
 
     private fun performTrim(uri: Uri) {
-        val forceTime = !cropFilterEnabled && !silenceFilterEnabled
+        val forceTime = !cropFilterEnabled && !silenceFilterEnabled && !compressFilterEnabled
         val useTime = timeFilterEnabled || forceTime
         val startMs = timelineTrimView.startMs
         val endMs = timelineTrimView.endMs
@@ -2339,7 +2714,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun performCropOnly(uri: Uri) {
         val crop = currentCropConfig()
-        if (!crop.isActive() && !timeFilterEnabled && !silenceFilterEnabled) {
+        if (!crop.isActive() && !timeFilterEnabled && !silenceFilterEnabled && !compressFilterEnabled) {
             Toast.makeText(this, getString(R.string.toast_choose_crop), Toast.LENGTH_SHORT).show()
             return
         }
@@ -2402,6 +2777,20 @@ class MainActivity : AppCompatActivity() {
         startProcessingService(intent, getString(R.string.status_splitting))
     }
 
+    private fun performCompress() {
+        compressFilterEnabled = true
+        updateActiveFiltersUi()
+        val intent = Intent(this, VideoProcessingService::class.java).apply {
+            action = VideoProcessingService.ACTION_COMPRESS
+            putStringArrayListExtra(
+                VideoProcessingService.EXTRA_URIS,
+                ArrayList(selectedVideos.map { it.toString() })
+            )
+            attachCombinedExtras(this, forceCompress = true)
+        }
+        startProcessingService(intent, getString(R.string.status_compressing))
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -2460,6 +2849,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(KEY_TIME_ENABLED, timeFilterEnabled)
         outState.putBoolean(KEY_CROP_ENABLED, cropFilterEnabled)
         outState.putBoolean(KEY_SILENCE_ENABLED, silenceFilterEnabled)
+        outState.putBoolean(KEY_COMPRESS_ENABLED, compressFilterEnabled)
     }
 
     private fun restoreSavedState(state: Bundle) {
@@ -2476,6 +2866,7 @@ class MainActivity : AppCompatActivity() {
         timeFilterEnabled = state.getBoolean(KEY_TIME_ENABLED, false)
         cropFilterEnabled = state.getBoolean(KEY_CROP_ENABLED, false)
         silenceFilterEnabled = state.getBoolean(KEY_SILENCE_ENABLED, false)
+        compressFilterEnabled = state.getBoolean(KEY_COMPRESS_ENABLED, false)
         val startMs = state.getLong(KEY_START_MS, 0L)
         val endMs = state.getLong(KEY_END_MS, currentDurationMs)
 
@@ -2519,12 +2910,25 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val result = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)
             if (result is UpdateCheckResult.UpdateAvailable && !isFinishing) {
+                val actionLabelRes = if (result.apkUrl != null) {
+                    R.string.update_install_now
+                } else {
+                    R.string.update_download
+                }
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle(getString(R.string.update_available_title, result.latestVersion))
                     .setMessage(getString(R.string.update_available_message, result.latestVersion))
-                    .setPositiveButton(R.string.update_download) { _, _ ->
+                    .setPositiveButton(actionLabelRes) { _, _ ->
                         suppressLeavePrompt = true
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.releaseUrl)))
+                        lifecycleScope.launch {
+                            UpdateChecker.downloadAndInstallUpdate(
+                                context = this@MainActivity,
+                                apkUrl = result.apkUrl,
+                                releaseUrl = result.releaseUrl
+                            ) { msg ->
+                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
                     }
                     .setNegativeButton(R.string.update_later, null)
                     .show()
@@ -2556,6 +2960,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
             }
         }
+        refreshCompressPanelUi()
         acquireScreenWakeLock()
     }
 

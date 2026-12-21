@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_title">Acerca de</string>
+    <string name="cancel">Cancelar</string>
+    <string name="menu_more_desc">Más opciones y Acerca de</string>
+    <string name="menu_support">Apoyar el proyecto</string>
+
+    <string name="support_title">Apoyar el proyecto</string>
+    <string name="support_description">Esta aplicación es gratuita y sin anuncios. Si te resulta útil en tu día a día, puedes apoyar su desarrollo continuo con una contribución voluntaria.</string>
+    <string name="support_pix_title">Pix</string>
+    <string name="support_pix_type">Clave aleatoria</string>
+    <string name="support_pix_copy">Copiar clave Pix</string>
+    <string name="support_pix_copied">Clave Pix copiada</string>
+    <string name="support_mp_title">Mercado Pago</string>
+    <string name="support_mp_desc">Contribución rápida desde el navegador</string>
+    <string name="support_mp_open">Abrir Mercado Pago</string>
+
+    <string name="update_available_title">Nueva versión disponible: %1$s</string>
+    <string name="update_available_message">Hay una nueva versión de Corte Rápido (%1$s) disponible. ¿Deseas descargar y actualizar ahora sin desinstalar?</string>
+    <string name="update_download">Abrir GitHub</string>
+    <string name="update_install_now">Actualizar ahora</string>
+    <string name="update_downloading">Descargando actualización…</string>
+    <string name="update_download_failed">No se pudo descargar directamente. Abriendo página en GitHub…</string>
+    <string name="update_install_permission_hint">Permite instalar actualizaciones de esta app y pulsa Actualizar ahora de nuevo.</string>
+    <string name="update_later">Ahora no</string>
+</resources>

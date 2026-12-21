@@ -30,15 +30,20 @@ class VideoMerger(private val context: Context) {
         rangeEndMs: Long? = null,
         removeSilence: Boolean = false,
         cropConfig: CropConfig? = null,
+        compressionConfig: CompressionConfig? = null,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val silenceRemover = SilenceRemover(context)
             val hasTimeFilter = rangeStartMs > 0L || (rangeEndMs != null && rangeEndMs > 0L)
+            val firstUri = inputUris.firstOrNull()
+                ?: return@withContext Result.failure(IllegalArgumentException("Selecione pelo menos um vídeo."))
+            val plan = compressionConfig?.resolveForVideo(context, firstUri)
             val items = mutableListOf<EditedMediaItem>()
 
             for (uri in inputUris) {
                 val cropEffect = cropConfig?.toMedia3Crop(context, uri)
+                val effects = VideoCompressor.buildVideoEffects(cropEffect, plan)
                 val durationMs = if (hasTimeFilter || removeSilence) silenceRemover.readDurationMs(uri) else 0L
 
                 val segments = if (durationMs > 0L && (hasTimeFilter || removeSilence)) {
@@ -69,8 +74,11 @@ class VideoMerger(private val context: Context) {
                         mediaBuilder.setClippingConfiguration(clipConfig)
                     }
                     val builder = EditedMediaItem.Builder(mediaBuilder.build())
-                    if (cropEffect != null) {
-                        builder.setEffects(Effects(emptyList(), listOf(cropEffect)))
+                    if (plan?.removeAudio == true) {
+                        builder.setRemoveAudio(true)
+                    }
+                    if (effects.isNotEmpty()) {
+                        builder.setEffects(Effects(emptyList(), effects))
                     }
                     items.add(builder.build())
                 }
@@ -105,9 +113,7 @@ class VideoMerger(private val context: Context) {
             }
 
             mainHandler.post {
-                val transformer = Transformer.Builder(context)
-                    .addListener(listener)
-                    .build()
+                val transformer = VideoCompressor.buildTransformer(context, plan, listener)
                 transformerRef.set(transformer)
                 transformer.start(composition, outputPath)
             }

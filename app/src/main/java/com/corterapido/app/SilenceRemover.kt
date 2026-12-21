@@ -56,6 +56,7 @@ class SilenceRemover(private val context: Context) {
         rangeStartMs: Long = 0L,
         rangeEndMs: Long? = null,
         cropConfig: CropConfig? = null,
+        compressionConfig: CompressionConfig? = null,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
@@ -79,7 +80,9 @@ class SilenceRemover(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException("Nenhum trecho com áudio detectado acima do limite."))
             }
 
+            val plan = compressionConfig?.resolveForVideo(context, inputUri)
             val cropEffect = cropConfig?.toMedia3Crop(context, inputUri)
+            val effects = VideoCompressor.buildVideoEffects(cropEffect, plan)
             val editedItems = segments.map { (segStart, segEnd) ->
                 val mediaBuilder = MediaItem.Builder().setUri(inputUri)
                 if (segStart > 0L || segEnd < durationMs) {
@@ -90,8 +93,11 @@ class SilenceRemover(private val context: Context) {
                     mediaBuilder.setClippingConfiguration(clipConfig)
                 }
                 val builder = EditedMediaItem.Builder(mediaBuilder.build())
-                if (cropEffect != null) {
-                    builder.setEffects(Effects(emptyList(), listOf(cropEffect)))
+                if (plan?.removeAudio == true) {
+                    builder.setRemoveAudio(true)
+                }
+                if (effects.isNotEmpty()) {
+                    builder.setEffects(Effects(emptyList(), effects))
                 }
                 builder.build()
             }
@@ -121,9 +127,7 @@ class SilenceRemover(private val context: Context) {
             }
 
             mainHandler.post {
-                val transformer = Transformer.Builder(context)
-                    .addListener(listener)
-                    .build()
+                val transformer = VideoCompressor.buildTransformer(context, plan, listener)
                 transformerRef.set(transformer)
                 transformer.start(composition, outputPath)
             }

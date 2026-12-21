@@ -28,6 +28,7 @@ class VideoProcessingService : Service() {
         const val ACTION_MERGE = "com.corterapido.app.ACTION_MERGE"
         const val ACTION_SILENCE = "com.corterapido.app.ACTION_SILENCE"
         const val ACTION_SPLIT = "com.corterapido.app.ACTION_SPLIT"
+        const val ACTION_COMPRESS = "com.corterapido.app.ACTION_COMPRESS"
 
         const val EXTRA_URI = "extra_uri"
         const val EXTRA_URIS = "extra_uris"
@@ -40,6 +41,7 @@ class VideoProcessingService : Service() {
         const val EXTRA_CROP_TOP = "extra_crop_top"
         const val EXTRA_CROP_BOTTOM = "extra_crop_bottom"
         const val EXTRA_REMOVE_SILENCE = "extra_remove_silence"
+        const val EXTRA_APPLY_COMPRESS = "extra_apply_compress"
         const val EXTRA_SPLIT_SECONDS = "extra_split_seconds"
 
         private const val CHANNEL_ID = "corte_rapido_processing"
@@ -51,6 +53,22 @@ class VideoProcessingService : Service() {
 
         @Volatile
         var lastStatus: String = ""
+            private set
+
+        @Volatile
+        var lastSavedUri: Uri? = null
+            private set
+
+        @Volatile
+        var lastSavedLocalPath: String? = null
+            private set
+
+        @Volatile
+        var lastSourceUris: List<Uri> = emptyList()
+            private set
+
+        @Volatile
+        var lastShouldOfferDeleteOriginal: Boolean = false
             private set
 
         private val listeners = mutableSetOf<(String, Boolean, String?) -> Unit>()
@@ -91,6 +109,10 @@ class VideoProcessingService : Service() {
 
         acquireCpuWakeLock()
         isRunning = true
+        lastSavedUri = null
+        lastSavedLocalPath = null
+        lastSourceUris = emptyList()
+        lastShouldOfferDeleteOriginal = false
 
         serviceScope.launch {
             try {
@@ -117,6 +139,7 @@ class VideoProcessingService : Service() {
                         doneMsgRes = R.string.status_silence_done,
                         forceSilence = true
                     )
+                    ACTION_COMPRESS -> runCompressBatch(intent)
                     ACTION_MERGE -> runMerge(intent)
                     ACTION_SPLIT -> runSplit(intent)
                 }
@@ -152,6 +175,34 @@ class VideoProcessingService : Service() {
         return if (endMs > startMs) startMs to endMs else startMs to null
     }
 
+    private fun extractCompressionConfig(intent: Intent, forceCompress: Boolean = false): CompressionConfig? {
+        return if (forceCompress || intent.getBooleanExtra(EXTRA_APPLY_COMPRESS, false)) {
+            CompressionPrefs.load(this)
+        } else {
+            null
+        }
+    }
+
+    private fun buildSavingsSuffix(beforeBytes: Long, afterBytes: Long): String {
+        if (beforeBytes <= 0L || afterBytes <= 0L) return ""
+        val saved = beforeBytes - afterBytes
+        if (saved > 0L) {
+            CompressionPrefs.addSavedBytes(this, saved)
+            val pct = ((saved * 100.0) / beforeBytes).toInt().coerceIn(0, 99)
+            return "\n" + getString(
+                R.string.compress_savings_line,
+                CompressionPrefs.formatBytes(beforeBytes),
+                CompressionPrefs.formatBytes(afterBytes),
+                pct
+            )
+        }
+        return "\n" + getString(
+            R.string.compress_size_line,
+            CompressionPrefs.formatBytes(beforeBytes),
+            CompressionPrefs.formatBytes(afterBytes)
+        )
+    }
+
     private suspend fun runSingleVideo(
         intent: Intent,
         prefix: String,
@@ -165,8 +216,15 @@ class VideoProcessingService : Service() {
         val hasTimeFilter = startMs > 0L || endMs != null
         val crop = extractCropConfig(intent)
         val removeSilence = forceSilence || intent.getBooleanExtra(EXTRA_REMOVE_SILENCE, false)
+        val compression = extractCompressionConfig(intent)
 
-        val fileName = "${prefix}_${System.currentTimeMillis()}.mp4"
+        val bytesBefore = StorageHelper.readFileSizeBytes(this, uri)
+        val fileName = if (compression != null) {
+            val plan = compression.resolveForVideo(this, uri)
+            StorageHelper.buildCompressedFileName(this, uri, compression, plan)
+        } else {
+            "${prefix}_${System.currentTimeMillis()}.mp4"
+        }
         val workFile = StorageHelper.prepareWorkFile(this, fileName)
 
         notifyListeners(getString(startMsgRes))
@@ -185,6 +243,7 @@ class VideoProcessingService : Service() {
                     rangeStartMs = startMs,
                     rangeEndMs = endMs,
                     cropConfig = crop,
+                    compressionConfig = compression,
                     onProgress = onProgress
                 )
             }
@@ -202,6 +261,7 @@ class VideoProcessingService : Service() {
                         endMs = safeEnd,
                         outputPath = workFile.absolutePath,
                         cropConfig = crop,
+                        compressionConfig = compression,
                         onProgress = onProgress
                     )
                 }
@@ -212,6 +272,17 @@ class VideoProcessingService : Service() {
                     inputUri = uri,
                     outputPath = workFile.absolutePath,
                     cropConfig = crop,
+                    compressionConfig = compression,
+                    onProgress = onProgress
+                )
+            }
+            compression != null -> {
+                val compressor = VideoCompressor(this)
+                compressor.compress(
+                    inputUri = uri,
+                    outputPath = workFile.absolutePath,
+                    compressionConfig = compression,
+                    cropConfig = null,
                     onProgress = onProgress
                 )
             }
@@ -228,14 +299,16 @@ class VideoProcessingService : Service() {
                         endMs = durationMs,
                         outputPath = workFile.absolutePath,
                         cropConfig = null,
+                        compressionConfig = null,
                         onProgress = onProgress
                     )
                 }
             }
         }
 
+        val bytesAfter = if (result.isSuccess && workFile.exists()) workFile.length() else 0L
         val finalResult = result.fold(
-            onSuccess = { StorageHelper.finalizeFile(this, workFile, fileName) },
+            onSuccess = { StorageHelper.finalizeFileWithUri(this, workFile, fileName) },
             onFailure = { err ->
                 try {
                     if (workFile.exists()) workFile.delete()
@@ -245,10 +318,128 @@ class VideoProcessingService : Service() {
             }
         )
         finalResult.onSuccess { saved ->
-            notifyListeners(getString(doneMsgRes, saved), true, saved)
+            lastSavedUri = saved.contentUri
+            lastSavedLocalPath = saved.localFilePath
+            lastSourceUris = listOf(uri)
+            lastShouldOfferDeleteOriginal = compression?.deleteOriginalAfter == true
+            val extra = if (compression != null) buildSavingsSuffix(bytesBefore, bytesAfter) else ""
+            notifyListeners(getString(doneMsgRes, saved.displayPath) + extra, true, saved.displayPath)
         }.onFailure { err ->
             notifyListeners(getString(R.string.status_failed, err.localizedMessage ?: err.toString()), true, null)
         }
+    }
+
+    private suspend fun runCompressBatch(intent: Intent) {
+        val uriStrings = intent.getStringArrayListExtra(EXTRA_URIS)
+            ?: intent.getStringExtra(EXTRA_URI)?.let { arrayListOf(it) }
+            ?: return
+        val uris = uriStrings.map { Uri.parse(it) }
+        if (uris.isEmpty()) return
+
+        val (startMs, endMs) = extractTimeRange(intent)
+        val hasTimeFilter = startMs > 0L || endMs != null
+        val crop = extractCropConfig(intent)
+        val removeSilence = intent.getBooleanExtra(EXTRA_REMOVE_SILENCE, false)
+        val compression = CompressionPrefs.load(this)
+
+        notifyListeners(getString(R.string.status_compressing))
+
+        var totalBefore = 0L
+        var totalAfter = 0L
+        var lastSaved: SavedFileResult? = null
+        val totalCount = uris.size
+
+        for ((idx, uri) in uris.withIndex()) {
+            val plan = compression.resolveForVideo(this, uri)
+            val fileName = StorageHelper.buildCompressedFileName(this, uri, compression, plan)
+            val workFile = StorageHelper.prepareWorkFile(this, fileName)
+            val before = StorageHelper.readFileSizeBytes(this, uri)
+            totalBefore += before
+
+            val onItemProgress: (Int) -> Unit = { p ->
+                val overall = (((idx * 100) + p) / totalCount).coerceIn(0, 100)
+                val msg = if (totalCount > 1) {
+                    getString(R.string.status_compress_batch_progress, idx + 1, totalCount, overall)
+                } else {
+                    getString(R.string.status_compress_progress, overall)
+                }
+                updateNotification(msg, overall)
+                notifyListeners(msg)
+            }
+
+            val res = when {
+                removeSilence -> {
+                    SilenceRemover(this).removeSilence(
+                        inputUri = uri,
+                        outputPath = workFile.absolutePath,
+                        rangeStartMs = startMs,
+                        rangeEndMs = endMs,
+                        cropConfig = crop,
+                        compressionConfig = compression,
+                        onProgress = onItemProgress
+                    )
+                }
+                hasTimeFilter -> {
+                    val dur = SilenceRemover(this).readDurationMs(uri)
+                    if (dur <= 0L) {
+                        Result.failure(IllegalStateException("Não foi possível ler a duração do vídeo."))
+                    } else {
+                        val (s, e) = SilenceRemover.resolveEffectiveRange(dur, startMs, endMs)
+                        VideoTrimmer(this).trim(
+                            inputUri = uri,
+                            startMs = s,
+                            endMs = e,
+                            outputPath = workFile.absolutePath,
+                            cropConfig = crop,
+                            compressionConfig = compression,
+                            onProgress = onItemProgress
+                        )
+                    }
+                }
+                else -> {
+                    VideoCompressor(this).compress(
+                        inputUri = uri,
+                        outputPath = workFile.absolutePath,
+                        compressionConfig = compression,
+                        cropConfig = crop,
+                        onProgress = onItemProgress
+                    )
+                }
+            }
+
+            val after = if (res.isSuccess && workFile.exists()) workFile.length() else 0L
+            val finalized = res.fold(
+                onSuccess = { StorageHelper.finalizeFileWithUri(this, workFile, fileName) },
+                onFailure = { err ->
+                    try {
+                        if (workFile.exists()) workFile.delete()
+                    } catch (_: Exception) {
+                    }
+                    Result.failure(err)
+                }
+            )
+
+            val savedItem = finalized.getOrElse { err ->
+                notifyListeners(getString(R.string.status_failed, err.localizedMessage ?: err.toString()), true, null)
+                return
+            }
+            totalAfter += after
+            lastSaved = savedItem
+        }
+
+        val finalSaved = lastSaved ?: return
+        lastSavedUri = finalSaved.contentUri
+        lastSavedLocalPath = finalSaved.localFilePath
+        lastSourceUris = uris
+        lastShouldOfferDeleteOriginal = compression.deleteOriginalAfter
+        val savingsSuffix = buildSavingsSuffix(totalBefore, totalAfter)
+
+        val doneMsg = if (totalCount > 1) {
+            getString(R.string.status_compress_batch_done, totalCount, StorageHelper.getFolderDisplayName(this)) + savingsSuffix
+        } else {
+            getString(R.string.status_compress_done, finalSaved.displayPath) + savingsSuffix
+        }
+        notifyListeners(doneMsg, true, finalSaved.displayPath)
     }
 
     private suspend fun runMerge(intent: Intent) {
@@ -257,7 +448,9 @@ class VideoProcessingService : Service() {
         val (startMs, endMs) = extractTimeRange(intent)
         val crop = extractCropConfig(intent)
         val removeSilence = intent.getBooleanExtra(EXTRA_REMOVE_SILENCE, false)
+        val compression = extractCompressionConfig(intent)
 
+        val totalBefore = uris.sumOf { StorageHelper.readFileSizeBytes(this, it) }
         val fileName = "juncao_${System.currentTimeMillis()}.mp4"
         val workFile = StorageHelper.prepareWorkFile(this, fileName)
 
@@ -270,14 +463,16 @@ class VideoProcessingService : Service() {
             rangeEndMs = endMs,
             removeSilence = removeSilence,
             cropConfig = crop,
+            compressionConfig = compression,
             onProgress = { progress ->
                 val msg = getString(R.string.status_merge_progress, progress)
                 updateNotification(msg, progress)
                 notifyListeners(msg)
             }
         )
+        val bytesAfter = if (result.isSuccess && workFile.exists()) workFile.length() else 0L
         val finalResult = result.fold(
-            onSuccess = { StorageHelper.finalizeFile(this, workFile, fileName) },
+            onSuccess = { StorageHelper.finalizeFileWithUri(this, workFile, fileName) },
             onFailure = { err ->
                 try {
                     if (workFile.exists()) workFile.delete()
@@ -287,7 +482,12 @@ class VideoProcessingService : Service() {
             }
         )
         finalResult.onSuccess { saved ->
-            notifyListeners(getString(R.string.status_merge_done, saved), true, saved)
+            lastSavedUri = saved.contentUri
+            lastSavedLocalPath = saved.localFilePath
+            lastSourceUris = uris
+            lastShouldOfferDeleteOriginal = compression?.deleteOriginalAfter == true
+            val extra = if (compression != null) buildSavingsSuffix(totalBefore, bytesAfter) else ""
+            notifyListeners(getString(R.string.status_merge_done, saved.displayPath) + extra, true, saved.displayPath)
         }.onFailure { err ->
             notifyListeners(getString(R.string.status_failed, err.localizedMessage ?: err.toString()), true, null)
         }
@@ -299,6 +499,7 @@ class VideoProcessingService : Service() {
         val (startMs, endMs) = extractTimeRange(intent)
         val crop = extractCropConfig(intent)
         val removeSilence = intent.getBooleanExtra(EXTRA_REMOVE_SILENCE, false)
+        val compression = extractCompressionConfig(intent)
 
         val hasCustomFolder = StorageHelper.getOutputFolderUri(this) != null
         val workDir = if (hasCustomFolder) File(cacheDir, "split_${System.currentTimeMillis()}") else StorageHelper.getDefaultMoviesDir(this)
@@ -313,6 +514,7 @@ class VideoProcessingService : Service() {
             rangeEndMs = endMs,
             removeSilence = removeSilence,
             cropConfig = crop,
+            compressionConfig = compression,
             onSegmentProgress = { part, total, overall ->
                 val msg = getString(R.string.status_split_progress, part, total, overall)
                 updateNotification(msg, overall)

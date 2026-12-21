@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="about_title">About</string>
+    <string name="cancel">Cancel</string>
+    <string name="menu_more_desc">More options and About</string>
+    <string name="menu_support">Support the project</string>
+
+    <string name="support_title">Support the project</string>
+    <string name="support_description">This app is free and ad-free. If it helps you in your daily routine, you can support ongoing development with a voluntary contribution.</string>
+    <string name="support_pix_title">Pix</string>
+    <string name="support_pix_type">Random key</string>
+    <string name="support_pix_copy">Copy Pix key</string>
+    <string name="support_pix_copied">Pix key copied</string>
+    <string name="support_mp_title">Mercado Pago</string>
+    <string name="support_mp_desc">Quick contribution via browser</string>
+    <string name="support_mp_open">Open Mercado Pago</string>
+
+    <string name="update_available_title">New version available: %1$s</string>
+    <string name="update_available_message">A new version of Corte Rápido (%1$s) is available. Would you like to download and update now without uninstalling?</string>
+    <string name="update_download">Open GitHub</string>
+    <string name="update_install_now">Update now</string>
+    <string name="update_downloading">Downloading update…</string>
+    <string name="update_download_failed">Direct download failed. Opening GitHub page…</string>
+    <string name="update_install_permission_hint">Allow installing updates from this app and tap Update now again.</string>
+    <string name="update_later">Not now</string>
+</resources>

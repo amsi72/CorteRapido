@@ -5,7 +5,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import java.io.File
+
+data class SavedFileResult(
+    val displayPath: String,
+    val contentUri: Uri?,
+    val localFilePath: String?
+)
 
 object StorageHelper {
 
@@ -56,9 +63,71 @@ object StorageHelper {
         return File(dir, fileName)
     }
 
+    fun readFileSizeBytes(context: Context, uri: Uri): Long {
+        if (uri.scheme == "file") {
+            return uri.path?.let { File(it).length() } ?: 0L
+        }
+        try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    val sz = c.getLong(0)
+                    if (sz > 0L) return sz
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return try {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length.coerceAtLeast(0L) } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    fun getBaseNameWithoutExtension(context: Context, uri: Uri): String {
+        val rawName = try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        } ?: "video"
+        val base = rawName.substringBeforeLast('.')
+        return base.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "video" }
+    }
+
+    fun buildCompressedFileName(
+        context: Context,
+        uri: Uri,
+        config: CompressionConfig,
+        plan: ResolvedCompressionPlan? = null
+    ): String {
+        val base = getBaseNameWithoutExtension(context, uri)
+        val resTag = plan?.targetHeight?.let { "${it}p" } ?: "orig"
+        val rendered = config.fileNamePattern
+            .replace("{name}", base)
+            .replace("{preset}", config.presetTag())
+            .replace("{codec}", config.codec.tag)
+            .replace("{res}", resTag)
+            .replace("{time}", System.currentTimeMillis().toString())
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            .trim('_')
+            .ifBlank { "${base}_comprimido" }
+        return "${rendered}_${System.currentTimeMillis() % 10000}.mp4"
+    }
+
     fun finalizeFile(context: Context, workFile: File, fileName: String): Result<String> {
+        return finalizeFileWithUri(context, workFile, fileName).map { it.displayPath }
+    }
+
+    fun finalizeFileWithUri(context: Context, workFile: File, fileName: String): Result<SavedFileResult> {
         val treeUri = getOutputFolderUri(context)
-            ?: return Result.success(workFile.absolutePath)
+            ?: return Result.success(
+                SavedFileResult(
+                    displayPath = workFile.absolutePath,
+                    contentUri = null,
+                    localFilePath = workFile.absolutePath
+                )
+            )
 
         return try {
             val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -77,16 +146,27 @@ object StorageHelper {
             } ?: throw IllegalStateException("Não foi possível gravar na pasta escolhida.")
 
             workFile.delete()
-            Result.success("${getFolderDisplayName(context)}/$fileName")
+            Result.success(
+                SavedFileResult(
+                    displayPath = "${getFolderDisplayName(context)}/$fileName",
+                    contentUri = createdUri,
+                    localFilePath = null
+                )
+            )
         } catch (_: Exception) {
-            // Fallback seguro para pasta Movies padrão caso permissão SAF tenha expirado
             try {
                 val fallback = File(getDefaultMoviesDir(context), fileName)
                 if (workFile.absolutePath != fallback.absolutePath) {
                     workFile.copyTo(fallback, overwrite = true)
                     workFile.delete()
                 }
-                Result.success(fallback.absolutePath)
+                Result.success(
+                    SavedFileResult(
+                        displayPath = fallback.absolutePath,
+                        contentUri = null,
+                        localFilePath = fallback.absolutePath
+                    )
+                )
             } catch (e: Exception) {
                 Result.failure(e)
             }

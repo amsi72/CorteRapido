@@ -26,16 +26,22 @@ class VideoCropper(private val context: Context) {
         inputUri: Uri,
         outputPath: String,
         cropConfig: CropConfig,
+        compressionConfig: CompressionConfig? = null,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val cropEffect = cropConfig.toMedia3Crop(context, inputUri)
                 ?: return@withContext Result.failure(IllegalArgumentException("Selecione uma área ou formato de enquadramento válido."))
 
+            val plan = compressionConfig?.resolveForVideo(context, inputUri)
+            val effects = VideoCompressor.buildVideoEffects(cropEffect, plan)
             val mediaItem = MediaItem.fromUri(inputUri)
-            val editedItem = EditedMediaItem.Builder(mediaItem)
-                .setEffects(Effects(emptyList(), listOf(cropEffect)))
-                .build()
+            val editedBuilder = EditedMediaItem.Builder(mediaItem)
+                .setEffects(Effects(emptyList(), effects))
+            if (plan?.removeAudio == true) {
+                editedBuilder.setRemoveAudio(true)
+            }
+            val editedItem = editedBuilder.build()
 
             val latch = CountDownLatch(1)
             val errorRef = AtomicReference<Throwable?>(null)
@@ -59,9 +65,7 @@ class VideoCropper(private val context: Context) {
             }
 
             mainHandler.post {
-                val transformer = Transformer.Builder(context)
-                    .addListener(listener)
-                    .build()
+                val transformer = VideoCompressor.buildTransformer(context, plan, listener)
                 transformerRef.set(transformer)
                 transformer.start(editedItem, outputPath)
             }

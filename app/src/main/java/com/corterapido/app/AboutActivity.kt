@@ -72,7 +72,6 @@ class AboutActivity : AppCompatActivity() {
             )
         }
 
-        // Top Bar (only X close button, arrow removed)
         val topBarBg = GradientDrawable().apply {
             setColor(Color.parseColor("#141E2B"))
             cornerRadii = floatArrayOf(
@@ -173,12 +172,10 @@ class AboutActivity : AppCompatActivity() {
             }
         }
 
-        // GitHub
         content.addView(buildActionRow(R.drawable.ic_github, getString(R.string.about_github)) {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL)))
         })
 
-        // Feedback / Bug
         content.addView(buildActionRow(R.drawable.ic_mail, getString(R.string.about_feedback)) {
             val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
                 data = Uri.parse("mailto:$SUPPORT_EMAIL?subject=${Uri.encode("Corte Rápido - Sugestão ou Erro")}")
@@ -190,7 +187,6 @@ class AboutActivity : AppCompatActivity() {
             }
         })
 
-        // Privacy Policy (summary + OK + full page link on GitHub)
         content.addView(buildActionRow(R.drawable.ic_privacy, getString(R.string.about_privacy)) {
             AlertDialog.Builder(this)
                 .setTitle(R.string.about_privacy)
@@ -202,7 +198,6 @@ class AboutActivity : AppCompatActivity() {
                 .show()
         })
 
-        // Auto Check Switch
         val autoCheckRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -229,7 +224,6 @@ class AboutActivity : AppCompatActivity() {
         autoCheckRow.addView(autoCheckSwitch)
         content.addView(autoCheckRow)
 
-        // Manual Update Check
         content.addView(buildActionRow(R.drawable.ic_update, getString(R.string.about_check_update)) {
             checkUpdatesNow()
         })
@@ -338,11 +332,24 @@ class AboutActivity : AppCompatActivity() {
         lifecycleScope.launch {
             when (val result = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)) {
                 is UpdateCheckResult.UpdateAvailable -> {
+                    val actionLabelRes = if (result.apkUrl != null) {
+                        R.string.update_install_now
+                    } else {
+                        R.string.update_download
+                    }
                     AlertDialog.Builder(this@AboutActivity)
                         .setTitle(getString(R.string.update_available_title, result.latestVersion))
                         .setMessage(getString(R.string.update_available_message, result.latestVersion))
-                        .setPositiveButton(R.string.update_download) { _, _ ->
-                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.releaseUrl)))
+                        .setPositiveButton(actionLabelRes) { _, _ ->
+                            lifecycleScope.launch {
+                                UpdateChecker.downloadAndInstallUpdate(
+                                    context = this@AboutActivity,
+                                    apkUrl = result.apkUrl,
+                                    releaseUrl = result.releaseUrl
+                                ) { msg ->
+                                    Toast.makeText(this@AboutActivity, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
                         }
                         .setNegativeButton(R.string.update_later, null)
                         .show()

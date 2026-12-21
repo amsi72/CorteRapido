@@ -19,6 +19,7 @@ class VideoSplitter(private val context: Context) {
         rangeEndMs: Long? = null,
         removeSilence: Boolean = false,
         cropConfig: CropConfig? = null,
+        compressionConfig: CompressionConfig? = null,
         onSegmentProgress: (currentPart: Int, totalParts: Int, overallPercent: Int) -> Unit = { _, _, _ -> }
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         var preparedTempFile: File? = null
@@ -55,6 +56,7 @@ class VideoSplitter(private val context: Context) {
                     rangeStartMs = safeStart,
                     rangeEndMs = safeEnd,
                     cropConfig = cropConfig,
+                    compressionConfig = null,
                     onProgress = { prepProgress ->
                         onSegmentProgress(1, 1, (prepProgress * 0.5).toInt().coerceIn(0, 50))
                     }
@@ -105,6 +107,7 @@ class VideoSplitter(private val context: Context) {
                     endMs = partEndMs,
                     outputPath = outFile.absolutePath,
                     cropConfig = splitCropConfig,
+                    compressionConfig = compressionConfig,
                     onProgress = { partProgress ->
                         val rawOverall = ((i * 100) + partProgress) / totalParts
                         val scaled = progressBase + (rawOverall * progressScale).toInt()

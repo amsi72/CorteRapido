@@ -28,6 +28,7 @@ class VideoTrimmer(private val context: Context) {
         endMs: Long,
         outputPath: String,
         cropConfig: CropConfig? = null,
+        compressionConfig: CompressionConfig? = null,
         onProgress: (Int) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
@@ -41,10 +42,15 @@ class VideoTrimmer(private val context: Context) {
                 .setClippingConfiguration(clippingConfiguration)
                 .build()
 
+            val plan = compressionConfig?.resolveForVideo(context, inputUri)
             val cropEffect = cropConfig?.toMedia3Crop(context, inputUri)
+            val effects = VideoCompressor.buildVideoEffects(cropEffect, plan)
             val editedBuilder = EditedMediaItem.Builder(mediaItem)
-            if (cropEffect != null) {
-                editedBuilder.setEffects(Effects(emptyList(), listOf(cropEffect)))
+            if (plan?.removeAudio == true) {
+                editedBuilder.setRemoveAudio(true)
+            }
+            if (effects.isNotEmpty()) {
+                editedBuilder.setEffects(Effects(emptyList(), effects))
             }
             val editedItem = editedBuilder.build()
 
@@ -70,9 +76,7 @@ class VideoTrimmer(private val context: Context) {
             }
 
             mainHandler.post {
-                val transformer = Transformer.Builder(context)
-                    .addListener(listener)
-                    .build()
+                val transformer = VideoCompressor.buildTransformer(context, plan, listener)
                 transformerRef.set(transformer)
                 transformer.start(editedItem, outputPath)
             }
