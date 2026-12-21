@@ -149,6 +149,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var mainMenuOverlay: FrameLayout
     private lateinit var mainMenuCard: LinearLayout
+    private var mainMenuShowingLanguages: Boolean = false
     private lateinit var fullscreenVideoHost: FrameLayout
     private lateinit var fullscreenTimeText: TextView
     private lateinit var fullscreenSpeedBtn: TextView
@@ -1182,7 +1183,11 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (::mainMenuOverlay.isInitialized && mainMenuOverlay.visibility == View.VISIBLE) {
-                    hideMainMenu()
+                    if (mainMenuShowingLanguages) {
+                        renderMainMenuRoot()
+                    } else {
+                        hideMainMenu()
+                    }
                 } else if (isFullscreen) {
                     exitFullscreen()
                 } else {
@@ -1249,6 +1254,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        renderMainMenuRoot()
+        overlay.addView(mainMenuCard)
+        return overlay
+    }
+
+    private fun makeMenuDivider(dp: Float): View {
+        return View(this).apply {
+            setBackgroundColor(Color.parseColor("#2B4162"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (1 * dp).toInt().coerceAtLeast(1)
+            )
+        }
+    }
+
+    private fun renderMainMenuRoot() {
+        mainMenuShowingLanguages = false
+        mainMenuCard.removeAllViews()
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+
         fun makeCalcFlowMenuItem(iconRes: Int, labelRes: Int, onClick: () -> Unit): LinearLayout {
             return LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1258,10 +1284,7 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
-                setOnClickListener {
-                    hideMainMenu()
-                    onClick()
-                }
+                setOnClickListener { onClick() }
                 addView(ImageView(this@MainActivity).apply {
                     setImageResource(iconRes)
                     imageTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
@@ -1278,36 +1301,122 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun makeDivider(): View = View(this).apply {
-            setBackgroundColor(Color.parseColor("#2B4162"))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                1.dp()
-            )
-        }
-
         mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_language, R.string.menu_language) {
-            showLanguageDialog()
+            renderLanguageSubmenu()
         })
-        mainMenuCard.addView(makeDivider())
+        mainMenuCard.addView(makeMenuDivider(dp))
         mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_support, R.string.menu_support) {
+            hideMainMenu()
             suppressLeavePrompt = true
             startActivity(Intent(this@MainActivity, SupportActivity::class.java))
         })
-        mainMenuCard.addView(makeDivider())
+        mainMenuCard.addView(makeMenuDivider(dp))
         mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_info, R.string.about_title) {
+            hideMainMenu()
             suppressLeavePrompt = true
             startActivity(Intent(this@MainActivity, AboutActivity::class.java))
         })
+    }
 
-        overlay.addView(mainMenuCard)
-        return overlay
+    private fun resolveActiveLanguageCode(): String {
+        val appTags = AppCompatDelegate.getApplicationLocales().toLanguageTags().lowercase()
+        val tag = if (appTags.isNotBlank()) {
+            appTags
+        } else {
+            resources.configuration.locales[0]?.language?.lowercase() ?: "pt"
+        }
+        return when {
+            tag.startsWith("en") -> "en"
+            tag.startsWith("es") -> "es"
+            else -> "pt"
+        }
+    }
+
+    private fun renderLanguageSubmenu() {
+        mainMenuShowingLanguages = true
+        mainMenuCard.removeAllViews()
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+
+        // Header: ← Alterar idioma
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16.dp(), 15.dp(), 16.dp(), 15.dp())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { renderMainMenuRoot() }
+        }
+        headerRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_back)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
+            layoutParams = LinearLayout.LayoutParams(20.dp(), 20.dp()).apply {
+                marginEnd = 12.dp()
+            }
+        })
+        headerRow.addView(TextView(this).apply {
+            text = getString(R.string.menu_language)
+            setTextColor(Color.WHITE)
+            textSize = 15.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        })
+        mainMenuCard.addView(headerRow)
+        mainMenuCard.addView(makeMenuDivider(dp))
+
+        val activeCode = resolveActiveLanguageCode()
+        val languages = listOf(
+            "pt" to R.string.language_pt,
+            "en" to R.string.language_en,
+            "es" to R.string.language_es
+        )
+
+        languages.forEachIndexed { idx, (code, labelRes) ->
+            val isSelected = code == activeCode
+            val accentColor = Color.parseColor("#64B5F6")
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(18.dp(), 16.dp(), 18.dp(), 16.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                setOnClickListener {
+                    hideMainMenu()
+                    if (!isSelected) {
+                        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(code))
+                    }
+                }
+            }
+            row.addView(TextView(this).apply {
+                text = getString(labelRes)
+                setTextColor(if (isSelected) accentColor else Color.WHITE)
+                textSize = 15.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (isSelected) {
+                row.addView(TextView(this).apply {
+                    text = "✓"
+                    setTextColor(accentColor)
+                    textSize = 16f
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+            }
+            mainMenuCard.addView(row)
+            if (idx < languages.lastIndex) {
+                mainMenuCard.addView(makeMenuDivider(dp))
+            }
+        }
     }
 
     private fun toggleMainMenu() {
         if (mainMenuOverlay.visibility == View.VISIBLE) {
             hideMainMenu()
         } else {
+            renderMainMenuRoot()
             val dp = resources.displayMetrics.density
             val topBarBottom = mainUiLayout.paddingTop + topBar.height
             val lp = mainMenuCard.layoutParams as FrameLayout.LayoutParams
@@ -1319,40 +1428,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideMainMenu() {
+        mainMenuShowingLanguages = false
         if (::mainMenuOverlay.isInitialized) {
             mainMenuOverlay.visibility = View.GONE
         }
-    }
-
-    private fun showLanguageDialog() {
-        val options = arrayOf(
-            getString(R.string.language_system),
-            getString(R.string.language_pt),
-            getString(R.string.language_en),
-            getString(R.string.language_es)
-        )
-        val tags = arrayOf("", "pt", "en", "es")
-        val currentTags = AppCompatDelegate.getApplicationLocales().toLanguageTags().lowercase()
-        val checkedIdx = when {
-            currentTags.startsWith("pt") -> 1
-            currentTags.startsWith("en") -> 2
-            currentTags.startsWith("es") -> 3
-            else -> 0
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.language_dialog_title)
-            .setSingleChoiceItems(options, checkedIdx) { dialog, which ->
-                val tag = tags.getOrElse(which) { "" }
-                val locales = if (tag.isEmpty()) {
-                    LocaleListCompat.getEmptyLocaleList()
-                } else {
-                    LocaleListCompat.forLanguageTags(tag)
-                }
-                AppCompatDelegate.setApplicationLocales(locales)
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
     }
 
     private fun refreshCompressPanelUi() {
