@@ -145,6 +145,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var mainMenuOverlay: FrameLayout
+    private lateinit var mainMenuCard: LinearLayout
     private lateinit var fullscreenVideoHost: FrameLayout
     private lateinit var fullscreenTimeText: TextView
     private lateinit var fullscreenSpeedBtn: TextView
@@ -416,7 +418,7 @@ class MainActivity : AppCompatActivity() {
             background = null
             setPadding(6.dp(), 6.dp(), 6.dp(), 6.dp())
             contentDescription = getString(R.string.menu_more_desc)
-            setOnClickListener { showMainMenuDialog() }
+            setOnClickListener { toggleMainMenu() }
         })
 
         mainUiLayout.addView(topBar)
@@ -1165,6 +1167,10 @@ class MainActivity : AppCompatActivity() {
         mainUiLayout.addView(contentLayout)
         rootStack.addView(mainUiLayout)
 
+        mainMenuOverlay = buildMainMenuOverlay(dp)
+        mainMenuOverlay.visibility = View.GONE
+        rootStack.addView(mainMenuOverlay)
+
         fullscreenContainer = buildFullscreenOverlay(dp)
         fullscreenContainer.visibility = View.GONE
         rootStack.addView(fullscreenContainer)
@@ -1173,7 +1179,9 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isFullscreen) {
+                if (::mainMenuOverlay.isInitialized && mainMenuOverlay.visibility == View.VISIBLE) {
+                    hideMainMenu()
+                } else if (isFullscreen) {
                     exitFullscreen()
                 } else {
                     isEnabled = false
@@ -1203,77 +1211,111 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
     }
 
-    private fun showMainMenuDialog() {
-        val dp = resources.displayMetrics.density
+    private fun buildMainMenuOverlay(dp: Float): FrameLayout {
         fun Int.dp() = (this * dp).toInt()
 
-        val dialog = Dialog(this)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-
-        val containerBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#141E2B"))
-            cornerRadius = 18.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+        val overlay = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor("#33000000"))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { hideMainMenu() }
         }
 
-        val root = LinearLayout(this).apply {
+        val cardBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#182332"))
+            cornerRadius = 16.dp().toFloat()
+            setStroke(1.dp(), Color.parseColor("#2B4162"))
+        }
+
+        mainMenuCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = containerBg
-            setPadding(14.dp(), 14.dp(), 14.dp(), 10.dp())
+            background = cardBg
+            elevation = 10f * dp
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(
+                228.dp(),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = 52.dp()
+                marginEnd = 10.dp()
+            }
         }
 
-        fun makeMenuItem(iconRes: Int, labelRes: Int, onClick: () -> Unit): LinearLayout {
-            val itemBg = GradientDrawable().apply {
-                setColor(Color.parseColor("#1A2636"))
-                cornerRadius = 12.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#2B4162"))
-            }
+        fun makeCalcFlowMenuItem(iconRes: Int, labelRes: Int, onClick: () -> Unit): LinearLayout {
             return LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = itemBg
-                setPadding(14.dp(), 13.dp(), 14.dp(), 13.dp())
+                setPadding(18.dp(), 16.dp(), 18.dp(), 16.dp())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = 8.dp() }
+                )
                 setOnClickListener {
-                    dialog.dismiss()
+                    hideMainMenu()
                     onClick()
                 }
                 addView(ImageView(this@MainActivity).apply {
                     setImageResource(iconRes)
-                    imageTintList = ColorStateList.valueOf(Color.parseColor("#64B5F6"))
+                    imageTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
                     layoutParams = LinearLayout.LayoutParams(22.dp(), 22.dp()).apply {
-                        marginEnd = 14.dp()
+                        marginEnd = 16.dp()
                     }
                 })
                 addView(TextView(this@MainActivity).apply {
                     text = getString(labelRes)
                     setTextColor(Color.WHITE)
                     textSize = 15.5f
-                    typeface = Typeface.DEFAULT_BOLD
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 })
             }
         }
 
-        root.addView(makeMenuItem(R.drawable.ic_support, R.string.menu_support) {
+        fun makeDivider(): View = View(this).apply {
+            setBackgroundColor(Color.parseColor("#2B4162"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1.dp()
+            )
+        }
+
+        mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_support, R.string.menu_support) {
             suppressLeavePrompt = true
             startActivity(Intent(this@MainActivity, SupportActivity::class.java))
         })
-
-        root.addView(makeMenuItem(R.drawable.ic_info, R.string.about_title) {
+        mainMenuCard.addView(makeDivider())
+        mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_info, R.string.about_title) {
             suppressLeavePrompt = true
             startActivity(Intent(this@MainActivity, AboutActivity::class.java))
         })
 
-        dialog.setContentView(root)
-        dialog.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.80f).toInt().coerceAtMost(320.dp()),
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        dialog.show()
+        overlay.addView(mainMenuCard)
+        return overlay
+    }
+
+    private fun toggleMainMenu() {
+        if (mainMenuOverlay.visibility == View.VISIBLE) {
+            hideMainMenu()
+        } else {
+            val dp = resources.displayMetrics.density
+            val topBarBottom = mainUiLayout.paddingTop + topBar.height
+            val lp = mainMenuCard.layoutParams as FrameLayout.LayoutParams
+            lp.topMargin = if (topBarBottom > 0) topBarBottom + (4 * dp).toInt() else (52 * dp).toInt()
+            lp.marginEnd = mainUiLayout.paddingRight + (10 * dp).toInt()
+            mainMenuCard.layoutParams = lp
+            mainMenuOverlay.visibility = View.VISIBLE
+        }
+    }
+
+    private fun hideMainMenu() {
+        if (::mainMenuOverlay.isInitialized) {
+            mainMenuOverlay.visibility = View.GONE
+        }
     }
 
     private fun refreshCompressPanelUi() {
