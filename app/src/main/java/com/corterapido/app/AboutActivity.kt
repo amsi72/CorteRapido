@@ -36,6 +36,8 @@ class AboutActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val theme = AppThemeManager.current(this)
+        AppThemeManager.applyWindowBars(this, theme)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val dp = resources.displayMetrics.density
@@ -43,7 +45,7 @@ class AboutActivity : AppCompatActivity() {
 
         val outerBg = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F1722"))
+            setBackgroundColor(theme.bg)
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerBg) { view, insets ->
@@ -58,9 +60,9 @@ class AboutActivity : AppCompatActivity() {
         }
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#182332"))
+            setColor(theme.card)
             cornerRadius = 20.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4162"))
+            setStroke(1.dp(), theme.border)
         }
 
         val cardContainer = LinearLayout(this).apply {
@@ -73,7 +75,7 @@ class AboutActivity : AppCompatActivity() {
         }
 
         val topBarBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#141E2B"))
+            setColor(theme.bar)
             cornerRadii = floatArrayOf(
                 20.dp().toFloat(), 20.dp().toFloat(),
                 20.dp().toFloat(), 20.dp().toFloat(),
@@ -138,7 +140,7 @@ class AboutActivity : AppCompatActivity() {
 
         val appVersion = TextView(this).apply {
             text = getString(R.string.about_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(theme.accentLight)
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 26.dp())
@@ -157,7 +159,7 @@ class AboutActivity : AppCompatActivity() {
 
                 val icon = ImageView(this@AboutActivity).apply {
                     setImageResource(iconRes)
-                    imageTintList = ColorStateList.valueOf(Color.parseColor("#64B5F6"))
+                    imageTintList = ColorStateList.valueOf(theme.accent)
                     layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp()).apply {
                         marginEnd = 18.dp()
                     }
@@ -213,7 +215,7 @@ class AboutActivity : AppCompatActivity() {
             isChecked = prefs.getBoolean(KEY_AUTO_CHECK, true)
             trackTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.parseColor("#1E88E5"), Color.parseColor("#3B4D63"))
+                intArrayOf(theme.primary, Color.parseColor("#3B4D63"))
             )
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
             setOnCheckedChangeListener { _, isChecked ->
@@ -229,7 +231,7 @@ class AboutActivity : AppCompatActivity() {
         })
 
         content.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#2B4162"))
+            setBackgroundColor(theme.border)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.dp()).apply {
                 topMargin = 10.dp()
                 bottomMargin = 10.dp()
@@ -246,7 +248,7 @@ class AboutActivity : AppCompatActivity() {
 
         val chevron = ImageView(this).apply {
             setImageResource(R.drawable.ic_chevron_down)
-            imageTintList = ColorStateList.valueOf(Color.parseColor("#64B5F6"))
+            imageTintList = ColorStateList.valueOf(theme.accent)
             layoutParams = LinearLayout.LayoutParams(24.dp(), 24.dp())
         }
 
@@ -298,7 +300,7 @@ class AboutActivity : AppCompatActivity() {
         })
 
         content.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#2B4162"))
+            setBackgroundColor(theme.border)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.dp()).apply {
                 marginStart = 20.dp()
                 marginEnd = 20.dp()

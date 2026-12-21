@@ -37,6 +37,8 @@ class CompressionSettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val theme = AppThemeManager.current(this)
+        AppThemeManager.applyWindowBars(this, theme)
 
         var cfg = CompressionPrefs.load(this)
         val codecs = CompressionPrefs.availableCodecs()
@@ -47,7 +49,7 @@ class CompressionSettingsActivity : AppCompatActivity() {
 
         val outerBg = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F1722"))
+            setBackgroundColor(theme.bg)
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerBg) { view, insets ->
@@ -62,9 +64,9 @@ class CompressionSettingsActivity : AppCompatActivity() {
         }
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#182332"))
+            setColor(theme.card)
             cornerRadius = 20.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4162"))
+            setStroke(1.dp(), theme.border)
         }
 
         val cardContainer = LinearLayout(this).apply {
@@ -77,7 +79,7 @@ class CompressionSettingsActivity : AppCompatActivity() {
         }
 
         val topBarBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#141E2B"))
+            setColor(theme.bar)
             cornerRadii = floatArrayOf(
                 20.dp().toFloat(), 20.dp().toFloat(),
                 20.dp().toFloat(), 20.dp().toFloat(),
@@ -120,7 +122,7 @@ class CompressionSettingsActivity : AppCompatActivity() {
 
         fun makeSectionLabel(resId: Int): TextView = TextView(this).apply {
             text = getString(resId)
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(theme.accentLight)
             textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 10.dp(), 0, 4.dp())
@@ -128,9 +130,9 @@ class CompressionSettingsActivity : AppCompatActivity() {
 
         fun makeField(initial: String, isNum: Boolean = false): EditText {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#0F1722"))
+                setColor(theme.bg)
                 cornerRadius = 10.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+                setStroke(1.dp(), theme.borderAccent)
             }
             return EditText(this).apply {
                 setText(initial)
@@ -162,7 +164,7 @@ class CompressionSettingsActivity : AppCompatActivity() {
                 isChecked = initial
                 trackTintList = ColorStateList(
                     arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(Color.parseColor("#1E88E5"), Color.parseColor("#3B4D63"))
+                    intArrayOf(theme.primary, Color.parseColor("#3B4D63"))
                 )
                 thumbTintList = ColorStateList.valueOf(Color.WHITE)
             }
@@ -172,9 +174,9 @@ class CompressionSettingsActivity : AppCompatActivity() {
 
         // Total saved banner
         val savedBoxBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#141E2B"))
+            setColor(theme.bar)
             cornerRadius = 14.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+            setStroke(1.dp(), theme.borderAccent)
         }
         val savedRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -191,7 +193,7 @@ class CompressionSettingsActivity : AppCompatActivity() {
                 R.string.compress_total_saved,
                 CompressionPrefs.formatBytes(CompressionPrefs.getTotalSavedBytes(this@CompressionSettingsActivity))
             )
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(theme.accentLight)
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -328,7 +330,7 @@ class CompressionSettingsActivity : AppCompatActivity() {
 
         // Save button
         val saveBtnBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1E88E5"))
+            setColor(theme.primary)
             cornerRadius = 14.dp().toFloat()
         }
         val saveBtn = TextView(this).apply {

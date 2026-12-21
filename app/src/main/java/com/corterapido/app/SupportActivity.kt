@@ -35,13 +35,15 @@ class SupportActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val theme = AppThemeManager.current(this)
+        AppThemeManager.applyWindowBars(this, theme)
 
         val dp = resources.displayMetrics.density
         fun Int.dp() = (this * dp).toInt()
 
         val outerBg = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F1722"))
+            setBackgroundColor(theme.bg)
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerBg) { view, insets ->
@@ -56,9 +58,9 @@ class SupportActivity : AppCompatActivity() {
         }
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#182332"))
+            setColor(theme.card)
             cornerRadius = 20.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4162"))
+            setStroke(1.dp(), theme.border)
         }
 
         val cardContainer = LinearLayout(this).apply {
@@ -71,7 +73,7 @@ class SupportActivity : AppCompatActivity() {
         }
 
         val topBarBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#141E2B"))
+            setColor(theme.bar)
             cornerRadii = floatArrayOf(
                 20.dp().toFloat(), 20.dp().toFloat(),
                 20.dp().toFloat(), 20.dp().toFloat(),
@@ -128,9 +130,9 @@ class SupportActivity : AppCompatActivity() {
 
         fun makeOptionCard(): LinearLayout {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#141E2B"))
+                setColor(theme.bar)
                 cornerRadius = 16.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#2B4162"))
+                setStroke(1.dp(), theme.border)
             }
             return LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -168,16 +170,16 @@ class SupportActivity : AppCompatActivity() {
         })
         pixTitleCol.addView(TextView(this).apply {
             text = getString(R.string.support_pix_type)
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(theme.accentLight)
             textSize = 12.5f
         })
         pixHeader.addView(pixTitleCol)
         pixCard.addView(pixHeader)
 
         val keyBoxBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#0F1722"))
+            setColor(theme.bg)
             cornerRadius = 10.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+            setStroke(1.dp(), theme.borderAccent)
         }
         val pixKeyView = TextView(this).apply {
             text = PIX_KEY
@@ -196,7 +198,7 @@ class SupportActivity : AppCompatActivity() {
         pixCard.addView(pixKeyView)
 
         val copyBtnBgNormal = GradientDrawable().apply {
-            setColor(Color.parseColor("#1E88E5"))
+            setColor(theme.primary)
             cornerRadius = 14.dp().toFloat()
         }
         val copyBtnBgDone = GradientDrawable().apply {
@@ -258,14 +260,14 @@ class SupportActivity : AppCompatActivity() {
         })
         mpTitleCol.addView(TextView(this).apply {
             text = getString(R.string.support_mp_desc)
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(theme.accentLight)
             textSize = 12.5f
         })
         mpHeader.addView(mpTitleCol)
         mpCard.addView(mpHeader)
 
         val mpBtnBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1E88E5"))
+            setColor(theme.primary)
             cornerRadius = 14.dp().toFloat()
         }
         val mpBtn = TextView(this).apply {

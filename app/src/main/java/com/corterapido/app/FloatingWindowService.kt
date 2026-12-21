@@ -22,6 +22,7 @@ object FloatingBridge {
     var onTogglePlay: (() -> Unit)? = null
     var onMarkStart: (() -> Unit)? = null
     var onMarkEnd: (() -> Unit)? = null
+    var onKeepBackground: (() -> Unit)? = null
     var onCloseApp: (() -> Unit)? = null
     var getStatusSummary: (() -> String)? = null
 }
@@ -111,13 +112,14 @@ class FloatingWindowService : Service() {
 
     private fun showLeavePrompt() {
         removePromptView()
+        val theme = AppThemeManager.current(this)
         val dp = resources.displayMetrics.density
         fun Int.dp() = (this * dp).toInt()
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#F5141E2B"))
+            setColor(theme.promptCard)
             cornerRadius = 18.dp().toFloat()
-            setStroke((1.5f * dp).toInt(), Color.parseColor("#42A5F5"))
+            setStroke((1.5f * dp).toInt(), theme.accentStrong)
         }
 
         val root = LinearLayout(this).apply {
@@ -142,52 +144,54 @@ class FloatingWindowService : Service() {
             setPadding(0, 6.dp(), 0, 12.dp())
         })
 
-        val buttonsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        fun makePromptBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
+        fun makePromptBtn(label: String, bgColor: Int, strokeColor: Int? = null, onClick: () -> Unit): TextView {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
+                setColor(bgColor)
                 cornerRadius = 12.dp().toFloat()
+                if (strokeColor != null) {
+                    setStroke(1.dp(), strokeColor)
+                }
             }
             return TextView(this).apply {
                 text = label
                 setTextColor(Color.WHITE)
-                textSize = 12.5f
+                textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 background = bg
                 gravity = Gravity.CENTER
                 textAlignment = View.TEXT_ALIGNMENT_CENTER
-                setPadding(10.dp(), 9.dp(), 10.dp(), 9.dp())
+                setPadding(10.dp(), 10.dp(), 10.dp(), 10.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 8.dp() }
                 setOnClickListener { onClick() }
             }
         }
 
-        buttonsRow.addView(makePromptBtn(getString(R.string.leave_prompt_keep_floating), "#1E88E5") {
+        root.addView(makePromptBtn(getString(R.string.leave_prompt_keep_floating), theme.primary) {
             removePromptView()
             if (!isRunning) {
                 showOverlay()
             }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 8.dp()
-            }
         })
 
-        buttonsRow.addView(makePromptBtn(getString(R.string.leave_prompt_close), "#37474F") {
+        root.addView(makePromptBtn(getString(R.string.leave_prompt_background), theme.chip, theme.borderAccent) {
+            removePromptView()
+            FloatingBridge.onKeepBackground?.invoke()
+            stopSelf()
+        })
+
+        root.addView(makePromptBtn(getString(R.string.leave_prompt_close), Color.parseColor("#37474F")) {
             removePromptView()
             removeFloatingView()
             FloatingBridge.onCloseApp?.invoke()
             stopSelf()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
         })
 
-        root.addView(buttonsRow)
-
-        val maxWidth = (resources.displayMetrics.widthPixels * 0.86f).toInt().coerceAtMost(320.dp())
+        val maxWidth = (resources.displayMetrics.widthPixels * 0.84f).toInt().coerceAtMost(310.dp())
         val params = WindowManager.LayoutParams(
             maxWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -211,13 +215,14 @@ class FloatingWindowService : Service() {
 
     private fun showOverlay() {
         removeFloatingView()
+        val theme = AppThemeManager.current(this)
         val dp = resources.displayMetrics.density
         fun Int.dp() = (this * dp).toInt()
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#EE141E2B"))
+            setColor(theme.overlayCard)
             cornerRadius = 16.dp().toFloat()
-            setStroke((1.5f * dp).toInt(), Color.parseColor("#42A5F5"))
+            setStroke((1.5f * dp).toInt(), theme.accentStrong)
         }
 
         val root = LinearLayout(this).apply {
@@ -232,15 +237,15 @@ class FloatingWindowService : Service() {
         }
         header.addView(TextView(this).apply {
             text = getString(R.string.app_name)
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(theme.accentLight)
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
 
-        fun makeMiniBtn(label: String, bgHex: String, onClick: () -> Unit): TextView {
+        fun makeMiniBtn(label: String, bgColor: Int, onClick: () -> Unit): TextView {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
+                setColor(bgColor)
                 cornerRadius = 10.dp().toFloat()
             }
             return TextView(this).apply {
@@ -256,7 +261,7 @@ class FloatingWindowService : Service() {
             }
         }
 
-        header.addView(makeMiniBtn(getString(R.string.floating_open_app), "#1E88E5") {
+        header.addView(makeMiniBtn(getString(R.string.floating_open_app), theme.primary) {
             val openIntent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
@@ -269,7 +274,7 @@ class FloatingWindowService : Service() {
             ).apply { marginEnd = 6.dp() }
         })
 
-        header.addView(makeMiniBtn("✕", "#37474F") {
+        header.addView(makeMiniBtn("✕", Color.parseColor("#37474F")) {
             stopSelf()
         })
         root.addView(header)
@@ -287,21 +292,21 @@ class FloatingWindowService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        controlsRow.addView(makeMiniBtn("▶ / ⏸", "#1565C0") {
+        controlsRow.addView(makeMiniBtn("▶ / ⏸", theme.primaryDark) {
             FloatingBridge.onTogglePlay?.invoke()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = 5.dp()
             }
         })
-        controlsRow.addView(makeMiniBtn(getString(R.string.trim_start_label), "#1E3A5F") {
+        controlsRow.addView(makeMiniBtn(getString(R.string.trim_start_label), theme.chipActive) {
             FloatingBridge.onMarkStart?.invoke()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = 5.dp()
             }
         })
-        controlsRow.addView(makeMiniBtn(getString(R.string.trim_end_label), "#1E3A5F") {
+        controlsRow.addView(makeMiniBtn(getString(R.string.trim_end_label), theme.chipActive) {
             FloatingBridge.onMarkEnd?.invoke()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)

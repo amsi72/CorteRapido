@@ -89,6 +89,8 @@ class MainActivity : AppCompatActivity() {
         COMPRESS(R.string.mode_compress_title, R.string.mode_compress_short, R.string.mode_compress_desc, R.drawable.ic_compress)
     }
 
+    private enum class MenuScreen { ROOT, COLORS, LANGUAGES }
+
     private data class VideoMeta(val durationMs: Long, val fps: Int, val aspectRatio: Float)
 
     companion object {
@@ -116,9 +118,12 @@ class MainActivity : AppCompatActivity() {
 
         private const val DEFAULT_VIDEO_RATIO = 16f / 9f
         private const val ACTION_LEAVE_CLOSE = "com.corterapido.app.ACTION_LEAVE_CLOSE"
+        private const val ACTION_LEAVE_BACKGROUND = "com.corterapido.app.ACTION_LEAVE_BACKGROUND"
         private const val EXTRA_REQUEST_FLOAT = "extra_request_float"
         private const val LEAVE_CHANNEL_ID = "corte_rapido_leave_prompt"
         private const val LEAVE_NOTIF_ID = 7202
+        private const val BG_CHANNEL_ID = "corte_rapido_background"
+        private const val BG_NOTIF_ID = 7205
     }
 
     private val selectedVideos = mutableListOf<Uri>()
@@ -149,7 +154,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var mainMenuOverlay: FrameLayout
     private lateinit var mainMenuCard: LinearLayout
-    private var mainMenuShowingLanguages: Boolean = false
+    private var mainMenuScreen: MenuScreen = MenuScreen.ROOT
+    private var appliedTheme: AppThemePalette = AppThemePalette.BLUE_DARK
     private lateinit var fullscreenVideoHost: FrameLayout
     private lateinit var fullscreenTimeText: TextView
     private lateinit var fullscreenSpeedBtn: TextView
@@ -228,10 +234,17 @@ class MainActivity : AppCompatActivity() {
 
     private val leaveActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == ACTION_LEAVE_CLOSE) {
-                cancelLeavePromptNotification()
-                stopService(Intent(this@MainActivity, FloatingWindowService::class.java))
-                finishAndRemoveTask()
+            when (intent?.action) {
+                ACTION_LEAVE_CLOSE -> {
+                    cancelLeavePromptNotification()
+                    cancelBackgroundStandbyNotification()
+                    stopService(Intent(this@MainActivity, FloatingWindowService::class.java))
+                    finishAndRemoveTask()
+                }
+                ACTION_LEAVE_BACKGROUND -> {
+                    cancelLeavePromptNotification()
+                    showBackgroundStandbyNotification()
+                }
             }
         }
     }
@@ -307,12 +320,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appliedTheme = AppThemeManager.current(this)
+        AppThemeManager.applyWindowBars(this, appliedTheme)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
         ContextCompat.registerReceiver(
             this,
             leaveActionReceiver,
-            IntentFilter(ACTION_LEAVE_CLOSE),
+            IntentFilter().apply {
+                addAction(ACTION_LEAVE_CLOSE)
+                addAction(ACTION_LEAVE_BACKGROUND)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
@@ -320,7 +338,7 @@ class MainActivity : AppCompatActivity() {
         fun Int.dp() = (this * dp).toInt()
 
         rootStack = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0F1722"))
+            setBackgroundColor(appliedTheme.bg)
         }
 
         mainUiLayout = LinearLayout(this).apply {
@@ -341,14 +359,14 @@ class MainActivity : AppCompatActivity() {
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#141E2B"))
+            setBackgroundColor(appliedTheme.bar)
             setPadding(8.dp(), 6.dp(), 4.dp(), 6.dp())
         }
 
         val savePillBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1C2D42"))
+            setColor(appliedTheme.chip)
             cornerRadius = 14.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+            setStroke(1.dp(), appliedTheme.borderAccent)
         }
         val saveLocationBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -369,7 +387,7 @@ class MainActivity : AppCompatActivity() {
         })
         folderStatusText = TextView(this).apply {
             text = getString(R.string.folder_label, StorageHelper.getFolderDisplayName(this@MainActivity))
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(appliedTheme.accentLight)
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
@@ -380,7 +398,7 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(saveLocationBtn)
 
         val selectBtnBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1E88E5"))
+            setColor(appliedTheme.primary)
             cornerRadius = 16.dp().toFloat()
         }
         val selectBtn = LinearLayout(this).apply {
@@ -427,8 +445,8 @@ class MainActivity : AppCompatActivity() {
         mainUiLayout.addView(topBar)
 
         processingBanner = TextView(this).apply {
-            setBackgroundColor(Color.parseColor("#163254"))
-            setTextColor(Color.parseColor("#90CAF9"))
+            setBackgroundColor(appliedTheme.bannerBg)
+            setTextColor(appliedTheme.accentLight)
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -449,9 +467,9 @@ class MainActivity : AppCompatActivity() {
 
         fun makeCard(bottomMarginDp: Int = 6): LinearLayout {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#182332"))
+                setColor(appliedTheme.card)
                 cornerRadius = 14.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#2B4162"))
+                setStroke(1.dp(), appliedTheme.border)
             }
             return LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -469,7 +487,7 @@ class MainActivity : AppCompatActivity() {
         fun makePillButton(
             label: String,
             iconRes: Int? = null,
-            bgColor: String = "#1E88E5",
+            bgColor: String = appliedTheme.primaryHex,
             strokeColor: String? = null,
             verticalPadDp: Int = 8,
             onClick: () -> Unit
@@ -512,9 +530,9 @@ class MainActivity : AppCompatActivity() {
 
         fun makeSmallNumField(hintText: String, defaultVal: String, allowDecimal: Boolean = false): EditText {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#0F1722"))
+                setColor(appliedTheme.bg)
                 cornerRadius = 8.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+                setStroke(1.dp(), appliedTheme.borderAccent)
             }
             return EditText(this).apply {
                 hint = hintText
@@ -615,16 +633,16 @@ class MainActivity : AppCompatActivity() {
         }
         liveTimeText = TextView(this).apply {
             text = getString(R.string.cut_duration_counter, "00:00.00", "00:30.00")
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(appliedTheme.accentLight)
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         val miniChipBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1C2D42"))
+            setColor(appliedTheme.chip)
             cornerRadius = 12.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+            setStroke(1.dp(), appliedTheme.borderAccent)
         }
         val speedBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -651,9 +669,9 @@ class MainActivity : AppCompatActivity() {
         speedBtn.addView(speedBtnText)
 
         val fsBtnBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1C2D42"))
+            setColor(appliedTheme.chip)
             cornerRadius = 12.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+            setStroke(1.dp(), appliedTheme.borderAccent)
         }
         val fullscreenBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -713,7 +731,7 @@ class MainActivity : AppCompatActivity() {
         cropPanel = makeCard(6)
         cropHintText = TextView(this).apply {
             text = getString(R.string.crop_drag_hint)
-            setTextColor(Color.parseColor("#64B5F6"))
+            setTextColor(appliedTheme.accent)
             textSize = 11.5f
             setPadding(0, 0, 0, 4.dp())
         }
@@ -780,7 +798,7 @@ class MainActivity : AppCompatActivity() {
         cropInputsRow.addView(cropBottomInput)
         cropPanel.addView(cropInputsRow)
 
-        cropPanel.addView(makePillButton(getString(R.string.apply_crop_only), R.drawable.ic_crop, "#1E88E5") {
+        cropPanel.addView(makePillButton(getString(R.string.apply_crop_only), R.drawable.ic_crop, appliedTheme.primaryHex) {
             val firstVideo = selectedVideos.firstOrNull()
             if (firstVideo == null) {
                 Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
@@ -807,7 +825,7 @@ class MainActivity : AppCompatActivity() {
         mergeOrderListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         mergeScroll.addView(mergeOrderListContainer)
         mergePanel.addView(mergeScroll)
-        mergePanel.addView(makePillButton(getString(R.string.merge_videos), R.drawable.ic_merge, "#1E88E5") {
+        mergePanel.addView(makePillButton(getString(R.string.merge_videos), R.drawable.ic_merge, appliedTheme.primaryHex) {
             if (selectedVideos.size < 2) {
                 Toast.makeText(this, getString(R.string.toast_choose_two), Toast.LENGTH_SHORT).show()
             } else {
@@ -824,7 +842,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 12.5f
             setPadding(0, 0, 0, 8.dp())
         })
-        silencePanel.addView(makePillButton(getString(R.string.remove_silence_btn), R.drawable.ic_silence, "#1E88E5") {
+        silencePanel.addView(makePillButton(getString(R.string.remove_silence_btn), R.drawable.ic_silence, appliedTheme.primaryHex) {
             val firstVideo = selectedVideos.firstOrNull()
             if (firstVideo == null) {
                 Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
@@ -874,7 +892,7 @@ class MainActivity : AppCompatActivity() {
         }
         splitPanel.addView(splitSpinner)
         splitPanel.addView(splitCustomRow)
-        splitPanel.addView(makePillButton(getString(R.string.split_video_btn), R.drawable.ic_split, "#1E88E5") {
+        splitPanel.addView(makePillButton(getString(R.string.split_video_btn), R.drawable.ic_split, appliedTheme.primaryHex) {
             val firstVideo = selectedVideos.firstOrNull()
             if (firstVideo == null) {
                 Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
@@ -942,7 +960,7 @@ class MainActivity : AppCompatActivity() {
         compressTargetValueText = TextView(this).apply {
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(appliedTheme.accentLight)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         compressQuickTargetsRow = LinearLayout(this).apply {
@@ -991,8 +1009,8 @@ class MainActivity : AppCompatActivity() {
         val advBtn = makePillButton(
             label = getString(R.string.compress_advanced_btn),
             iconRes = null,
-            bgColor = "#1C2D42",
-            strokeColor = "#42A5F5",
+            bgColor = appliedTheme.chipHex,
+            strokeColor = appliedTheme.accentStrongHex,
             verticalPadDp = 7
         ) {
             suppressLeavePrompt = true
@@ -1006,7 +1024,7 @@ class MainActivity : AppCompatActivity() {
         val runCompressBtn = makePillButton(
             label = getString(R.string.compress_run_btn),
             iconRes = R.drawable.ic_compress,
-            bgColor = "#1E88E5",
+            bgColor = appliedTheme.primaryHex,
             verticalPadDp = 7
         ) {
             if (selectedVideos.isEmpty()) {
@@ -1032,9 +1050,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val modePickerBtnBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#182332"))
+            setColor(appliedTheme.card)
             cornerRadius = 12.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#42A5F5"))
+            setStroke(1.dp(), appliedTheme.accentStrong)
         }
         modePickerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1061,7 +1079,7 @@ class MainActivity : AppCompatActivity() {
         modePickerRow.addView(activeModeButtonText)
         modePickerRow.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_chevron_down)
-            imageTintList = ColorStateList.valueOf(Color.parseColor("#64B5F6"))
+            imageTintList = ColorStateList.valueOf(appliedTheme.accent)
             layoutParams = LinearLayout.LayoutParams(16.dp(), 16.dp())
         })
         modeBar.addView(modePickerRow)
@@ -1183,7 +1201,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (::mainMenuOverlay.isInitialized && mainMenuOverlay.visibility == View.VISIBLE) {
-                    if (mainMenuShowingLanguages) {
+                    if (mainMenuScreen != MenuScreen.ROOT) {
                         renderMainMenuRoot()
                     } else {
                         hideMainMenu()
@@ -1233,9 +1251,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#182332"))
+            setColor(appliedTheme.card)
             cornerRadius = 16.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4162"))
+            setStroke(1.dp(), appliedTheme.border)
         }
 
         mainMenuCard = LinearLayout(this).apply {
@@ -1261,7 +1279,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun makeMenuDivider(dp: Float): View {
         return View(this).apply {
-            setBackgroundColor(Color.parseColor("#2B4162"))
+            setBackgroundColor(appliedTheme.border)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (1 * dp).toInt().coerceAtLeast(1)
@@ -1270,7 +1288,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMainMenuRoot() {
-        mainMenuShowingLanguages = false
+        mainMenuScreen = MenuScreen.ROOT
         mainMenuCard.removeAllViews()
         val dp = resources.displayMetrics.density
         fun Int.dp() = (this * dp).toInt()
@@ -1301,6 +1319,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_palette, R.string.menu_colors) {
+            renderColorsSubmenu()
+        })
+        mainMenuCard.addView(makeMenuDivider(dp))
         mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_language, R.string.menu_language) {
             renderLanguageSubmenu()
         })
@@ -1318,6 +1340,90 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun renderColorsSubmenu() {
+        mainMenuScreen = MenuScreen.COLORS
+        mainMenuCard.removeAllViews()
+        val dp = resources.displayMetrics.density
+        fun Int.dp() = (this * dp).toInt()
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16.dp(), 15.dp(), 16.dp(), 15.dp())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { renderMainMenuRoot() }
+        }
+        headerRow.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_back)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#E2E8F0"))
+            layoutParams = LinearLayout.LayoutParams(20.dp(), 20.dp()).apply {
+                marginEnd = 12.dp()
+            }
+        })
+        headerRow.addView(TextView(this).apply {
+            text = getString(R.string.menu_colors)
+            setTextColor(Color.WHITE)
+            textSize = 15.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        })
+        mainMenuCard.addView(headerRow)
+        mainMenuCard.addView(makeMenuDivider(dp))
+
+        val palettes = AppThemePalette.entries
+        palettes.forEachIndexed { idx, palette ->
+            val isSelected = palette == appliedTheme
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(16.dp(), 14.dp(), 18.dp(), 14.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                setOnClickListener {
+                    hideMainMenu()
+                    if (!isSelected) {
+                        AppThemeManager.save(this@MainActivity, palette)
+                        recreate()
+                    }
+                }
+            }
+            val swatchBg = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (palette == AppThemePalette.AMOLED) Color.BLACK else palette.primary)
+                setStroke(2.dp(), palette.accentLight)
+            }
+            row.addView(View(this).apply {
+                background = swatchBg
+                layoutParams = LinearLayout.LayoutParams(16.dp(), 16.dp()).apply {
+                    marginEnd = 14.dp()
+                }
+            })
+            row.addView(TextView(this).apply {
+                text = getString(palette.labelRes)
+                setTextColor(if (isSelected) appliedTheme.accent else Color.WHITE)
+                textSize = 15f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (isSelected) {
+                row.addView(TextView(this).apply {
+                    text = "✓"
+                    setTextColor(appliedTheme.accent)
+                    textSize = 16f
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+            }
+            mainMenuCard.addView(row)
+            if (idx < palettes.lastIndex) {
+                mainMenuCard.addView(makeMenuDivider(dp))
+            }
+        }
+    }
+
     private fun resolveActiveLanguageCode(): String {
         val appTags = AppCompatDelegate.getApplicationLocales().toLanguageTags().lowercase()
         val tag = if (appTags.isNotBlank()) {
@@ -1333,12 +1439,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderLanguageSubmenu() {
-        mainMenuShowingLanguages = true
+        mainMenuScreen = MenuScreen.LANGUAGES
         mainMenuCard.removeAllViews()
         val dp = resources.displayMetrics.density
         fun Int.dp() = (this * dp).toInt()
 
-        // Header: ← Alterar idioma
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1374,7 +1479,7 @@ class MainActivity : AppCompatActivity() {
 
         languages.forEachIndexed { idx, (code, labelRes) ->
             val isSelected = code == activeCode
-            val accentColor = Color.parseColor("#64B5F6")
+            val accentColor = appliedTheme.accent
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1428,7 +1533,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideMainMenu() {
-        mainMenuShowingLanguages = false
+        mainMenuScreen = MenuScreen.ROOT
         if (::mainMenuOverlay.isInitialized) {
             mainMenuOverlay.visibility = View.GONE
         }
@@ -1442,9 +1547,9 @@ class MainActivity : AppCompatActivity() {
         compressPresetChips.forEach { (preset, chip) ->
             val selected = preset == cfg.preset
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor(if (selected) "#1E88E5" else "#141E2B"))
+                setColor(if (selected) appliedTheme.primary else appliedTheme.bar)
                 cornerRadius = 10.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor(if (selected) "#64B5F6" else "#2B4162"))
+                setStroke(1.dp(), if (selected) appliedTheme.accent else appliedTheme.border)
             }
             chip.background = bg
             chip.setTextColor(if (selected) Color.WHITE else Color.parseColor("#94A3B8"))
@@ -1457,9 +1562,9 @@ class MainActivity : AppCompatActivity() {
         val quickTargets = CompressionPrefs.getQuickTargetsMb(this)
         quickTargets.forEachIndexed { idx, mb ->
             val pillBg = GradientDrawable().apply {
-                setColor(Color.parseColor("#1C2D42"))
+                setColor(appliedTheme.chip)
                 cornerRadius = 8.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+                setStroke(1.dp(), appliedTheme.borderAccent)
             }
             val btn = TextView(this).apply {
                 text = "${mb}MB"
@@ -1527,9 +1632,9 @@ class MainActivity : AppCompatActivity() {
 
         fun makeIconActionBtn(iconRes: Int, descRes: Int, widthDp: Int, action: () -> Unit): LinearLayout {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#1C2D42"))
+                setColor(appliedTheme.chip)
                 cornerRadius = 12.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#42A5F5"))
+                setStroke(1.dp(), appliedTheme.accentStrong)
             }
             return LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1562,7 +1667,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         val generateBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#1E88E5"))
+            setColor(appliedTheme.primary)
             cornerRadius = 12.dp().toFloat()
         }
         val generateBtn = LinearLayout(this).apply {
@@ -1634,7 +1739,7 @@ class MainActivity : AppCompatActivity() {
         }
         fullscreenTimeText = TextView(this).apply {
             text = getString(R.string.cut_duration_counter, "00:00.00", "00:30.00")
-            setTextColor(Color.parseColor("#90CAF9"))
+            setTextColor(appliedTheme.accentLight)
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -1646,9 +1751,9 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E3A5F"))
+                setColor(appliedTheme.chipActive)
                 cornerRadius = 14.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#42A5F5"))
+                setStroke(1.dp(), appliedTheme.accentStrong)
             }
             setPadding(12.dp(), 6.dp(), 12.dp(), 6.dp())
             layoutParams = LinearLayout.LayoutParams(
@@ -1661,7 +1766,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E88E5"))
+                setColor(appliedTheme.primary)
                 cornerRadius = 14.dp().toFloat()
             }
             setPadding(10.dp(), 6.dp(), 12.dp(), 6.dp())
@@ -1687,7 +1792,7 @@ class MainActivity : AppCompatActivity() {
         fsColumn.addView(fsTopStack)
 
         val bottomOverlay = buildTrimActionRow(dp).apply {
-            setBackgroundColor(Color.parseColor("#141E2B"))
+            setBackgroundColor(appliedTheme.bar)
             setPadding(14.dp(), 6.dp(), 14.dp(), 8.dp())
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1837,9 +1942,9 @@ class MainActivity : AppCompatActivity() {
 
         fun makeNumBox(hintRes: Int, initialVal: Long): EditText {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#0F1722"))
+                setColor(appliedTheme.bg)
                 cornerRadius = 8.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+                setStroke(1.dp(), appliedTheme.borderAccent)
             }
             return EditText(this).apply {
                 hint = getString(hintRes)
@@ -1879,7 +1984,7 @@ class MainActivity : AppCompatActivity() {
         fun addTimeRow(labelRes: Int, mEd: EditText, sEd: EditText, fEd: EditText) {
             root.addView(TextView(this).apply {
                 text = "${getString(labelRes)} (${getString(R.string.unit_min)}:${getString(R.string.unit_sec)}:${getString(R.string.unit_frame)})"
-                setTextColor(Color.parseColor("#90CAF9"))
+                setTextColor(appliedTheme.accentLight)
                 textSize = 12.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(0, 6.dp(), 0, 4.dp())
@@ -2100,9 +2205,13 @@ class MainActivity : AppCompatActivity() {
         FloatingBridge.onMarkEnd = {
             runOnUiThread { markEndFromPlayback() }
         }
+        FloatingBridge.onKeepBackground = {
+            runOnUiThread { showBackgroundStandbyNotification() }
+        }
         FloatingBridge.onCloseApp = {
             runOnUiThread {
                 cancelLeavePromptNotification()
+                cancelBackgroundStandbyNotification()
                 finishAndRemoveTask()
             }
         }
@@ -2169,6 +2278,14 @@ class MainActivity : AppCompatActivity() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val bgIntent = Intent(ACTION_LEAVE_BACKGROUND).setPackage(packageName)
+            val bgPi = PendingIntent.getBroadcast(
+                this,
+                7206,
+                bgIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val notif = NotificationCompat.Builder(this, LEAVE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_cut)
                 .setContentTitle(getString(R.string.leave_prompt_title))
@@ -2177,6 +2294,7 @@ class MainActivity : AppCompatActivity() {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(floatPi)
                 .addAction(0, getString(R.string.leave_prompt_keep_floating), floatPi)
+                .addAction(0, getString(R.string.leave_prompt_background), bgPi)
                 .addAction(0, getString(R.string.leave_prompt_close), closePi)
                 .build()
 
@@ -2194,6 +2312,77 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showBackgroundStandbyNotification() {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (nm.getNotificationChannel(BG_CHANNEL_ID) == null) {
+                    nm.createNotificationChannel(
+                        NotificationChannel(
+                            BG_CHANNEL_ID,
+                            getString(R.string.bg_notif_channel_name),
+                            NotificationManager.IMPORTANCE_LOW
+                        )
+                    )
+                }
+            }
+
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openPi = PendingIntent.getActivity(
+                this,
+                7207,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val floatIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_REQUEST_FLOAT, true)
+            }
+            val floatPi = PendingIntent.getActivity(
+                this,
+                7208,
+                floatIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val closeIntent = Intent(ACTION_LEAVE_CLOSE).setPackage(packageName)
+            val closePi = PendingIntent.getBroadcast(
+                this,
+                7209,
+                closeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notif = NotificationCompat.Builder(this, BG_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_cut)
+                .setContentTitle(getString(R.string.bg_standby_title))
+                .setContentText(getString(R.string.bg_standby_message))
+                .setOngoing(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(openPi)
+                .addAction(0, getString(R.string.floating_open_app), openPi)
+                .addAction(0, getString(R.string.leave_prompt_keep_floating), floatPi)
+                .addAction(0, getString(R.string.leave_prompt_close), closePi)
+                .build()
+
+            nm.notify(BG_NOTIF_ID, notif)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelBackgroundStandbyNotification() {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.cancel(BG_NOTIF_ID)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun switchEditMode(mode: EditMode) {
         currentMode = mode
         activeModeButtonText.text = getString(R.string.edit_mode_change, getString(mode.titleRes))
@@ -2202,9 +2391,9 @@ class MainActivity : AppCompatActivity() {
         modeChipViews.forEach { (m, box) ->
             val selected = m == mode
             val bg = GradientDrawable().apply {
-                setColor(if (selected) Color.parseColor("#1E88E5") else Color.parseColor("#182332"))
+                setColor(if (selected) appliedTheme.primary else appliedTheme.card)
                 cornerRadius = 12f * dp
-                setStroke((1 * dp).toInt(), Color.parseColor(if (selected) "#64B5F6" else "#2B4162"))
+                setStroke((1 * dp).toInt(), if (selected) appliedTheme.accent else appliedTheme.border)
             }
             box.background = bg
             modeChipLabels[m]?.setTextColor(if (selected) Color.WHITE else Color.parseColor("#94A3B8"))
@@ -2246,9 +2435,9 @@ class MainActivity : AppCompatActivity() {
         val dp = resources.displayMetrics.density
         fun styleChip(chip: TextView, labelRes: Int, enabled: Boolean) {
             val bg = GradientDrawable().apply {
-                setColor(Color.parseColor(if (enabled) "#1565C0" else "#141E2B"))
+                setColor(if (enabled) appliedTheme.primaryDark else appliedTheme.bar)
                 cornerRadius = 10f * dp
-                setStroke((1 * dp).toInt(), Color.parseColor(if (enabled) "#64B5F6" else "#2B4162"))
+                setStroke((1 * dp).toInt(), if (enabled) appliedTheme.accent else appliedTheme.border)
             }
             chip.background = bg
             val base = getString(labelRes)
@@ -2341,9 +2530,9 @@ class MainActivity : AppCompatActivity() {
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
 
         val containerBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#141E2B"))
+            setColor(appliedTheme.bar)
             cornerRadius = 22.dp().toFloat()
-            setStroke(1.dp(), Color.parseColor("#2B4C7E"))
+            setStroke(1.dp(), appliedTheme.borderAccent)
         }
 
         val root = LinearLayout(this).apply {
@@ -2371,11 +2560,11 @@ class MainActivity : AppCompatActivity() {
         EditMode.entries.forEach { mode ->
             val selected = mode == currentMode
             val cardBg = GradientDrawable().apply {
-                setColor(Color.parseColor("#1A2636"))
+                setColor(appliedTheme.cardAlt)
                 cornerRadius = 16.dp().toFloat()
                 setStroke(
                     if (selected) 2.dp() else 1.dp(),
-                    Color.parseColor(if (selected) "#42A5F5" else "#2B4162")
+                    if (selected) appliedTheme.accentStrong else appliedTheme.border
                 )
             }
             val card = LinearLayout(this).apply {
@@ -2421,7 +2610,7 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(TextView(this).apply {
             text = getString(R.string.cancel)
-            setTextColor(Color.parseColor("#64B5F6"))
+            setTextColor(appliedTheme.accent)
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.END
@@ -2439,12 +2628,13 @@ class MainActivity : AppCompatActivity() {
 
     private class ModeDiagramView(context: Context, private val mode: EditMode) : View(context) {
         private val dp = resources.displayMetrics.density
+        private val theme = AppThemeManager.current(context)
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#64748B")
             style = Paint.Style.FILL
         }
         private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1D4E89")
+            color = theme.primaryDark
             style = Paint.Style.FILL
         }
         private val warnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2457,7 +2647,7 @@ class MainActivity : AppCompatActivity() {
             strokeWidth = 1.5f * dp
         }
         private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#42A5F5")
+            color = theme.accentStrong
             style = Paint.Style.FILL
             strokeWidth = 2.5f * dp
         }
@@ -2624,9 +2814,9 @@ class MainActivity : AppCompatActivity() {
 
         selectedVideos.forEachIndexed { index, uri ->
             val rowBg = GradientDrawable().apply {
-                setColor(Color.parseColor("#111A26"))
+                setColor(appliedTheme.bg)
                 cornerRadius = 10.dp().toFloat()
-                setStroke(1.dp(), Color.parseColor("#2B4162"))
+                setStroke(1.dp(), appliedTheme.border)
             }
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2641,7 +2831,7 @@ class MainActivity : AppCompatActivity() {
 
             row.addView(TextView(this).apply {
                 text = "${index + 1}º"
-                setTextColor(Color.parseColor("#64B5F6"))
+                setTextColor(appliedTheme.accent)
                 textSize = 13.5f
                 typeface = Typeface.DEFAULT_BOLD
                 layoutParams = LinearLayout.LayoutParams(28.dp(), LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -3112,8 +3302,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (AppThemeManager.current(this) != appliedTheme) {
+            recreate()
+            return
+        }
         suppressLeavePrompt = false
         cancelLeavePromptNotification()
+        cancelBackgroundStandbyNotification()
         if (FloatingWindowService.isPromptShowing) {
             try {
                 startService(Intent(this, FloatingWindowService::class.java).apply {
@@ -3141,6 +3336,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         releaseScreenWakeLock()
         cancelLeavePromptNotification()
+        cancelBackgroundStandbyNotification()
         try {
             unregisterReceiver(leaveActionReceiver)
         } catch (_: Exception) {
@@ -3150,6 +3346,7 @@ class MainActivity : AppCompatActivity() {
         FloatingBridge.onTogglePlay = null
         FloatingBridge.onMarkStart = null
         FloatingBridge.onMarkEnd = null
+        FloatingBridge.onKeepBackground = null
         FloatingBridge.onCloseApp = null
         FloatingBridge.getStatusSummary = null
         exoPlayer?.release()
