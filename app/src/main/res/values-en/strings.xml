@@ -3,6 +3,8 @@
     <string name="app_name">Corte Rápido</string>
     <string name="about_title">About</string>
     <string name="select_videos">Select videos</string>
+    <string name="camera_record_desc">Record video with camera</string>
+    <string name="camera_unavailable">Could not open camera</string>
     <string name="choose_folder">Save location</string>
     <string name="save_location_short">Save to</string>
     <string name="folder_label">Save to: %1$s</string>
@@ -198,7 +200,7 @@
     <string name="about_copyright">© 2026 Amsi72.</string>
     <string name="about_rights">All rights reserved.</string>
     <string name="about_privacy_text">Corte Rápido processes all your videos 100% locally on your device.\n\n• No videos or personal data are sent to external servers.\n• There are no ads, trackers, analytics SDKs, or telemetry collection.\n• Internet access is only used when you check for updates on GitHub Releases.</string>
-    <string name="about_changelog">v1.0 (13)\n• New "Background" option in the "Keep open?" prompt to reopen the app anytime from a quick-access notification\n• New "Colors" submenu in the main menu (⋮) with 6 preset themes (Dark Blue, AMOLED, Graphite, Emerald, Deep Purple, and Dark Amber)\n\nv1.0 (12)\n• Language selector integrated directly into the floating main menu (⋮) card with "← Change language" header, thin dividers, and ✓ highlight on the active language\n\nv1.0 (11)\n• Full English (EN) and Spanish (ES) app translations\n• New "Change language" selector in the main menu (⋮) supporting System default, Português, English, and Español\n\nv1.0 (10)\n• Main menu (⋮) redesigned as an anchored floating card with clean dividers and outlined icons\n\nv1.0 (9)\n• Dedicated "Keep original" resolution option in video compression to lock the original resolution\n\nv1.0 (8)\n• New hardware Video Compression mode (Media3) with editable presets, logarithmic target-size slider, smart auto-adjust, H.264/H.265/AV1 codecs, resolution, FPS, audio control/removal, batch queue, filename templates, before/after comparison, total saved counter, 1-tap share, and optional original deletion\n• Combined Compress filter chip to pair compression with trim, crop, merge, silence removal, and split\n• Support the project screen accessible from the main menu (Pix and Mercado Pago)\n• Direct in-app updates without uninstalling the previous version\n\nv1.0 (6)\n• Combined edits (Time, Crop, and Silence) applied together across all videos\n• Compact toggle chips for each active filter\n• Automatic exit from fullscreen when rotating back to portrait\n\nv1.0 (5)\n• Adaptive player aspect ratio and pixel-accurate Crop alignment\n• Improved landscape/fullscreen video rendering and leave-app prompt\n\nv1.0 (4)\n• Unified top bar, single action row below player, real-time cut duration counter, and completion dialog\n\nv1.0 (3)\n• Landscape quick trim buttons and continuous playback across orientation changes\n\nv1.0 (2)\n• Dark blue theme, playback speed (0.5x–3x), fullscreen player, background processing, and floating window mode\n\nv1.0 (1)\n• Initial release of Corte Rápido</string>
+    <string name="about_changelog">v1.0 (1)\n• Initial release of Corte Rápido</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_up_to_date">You are already using the latest version (%1$s).</string>
     <string name="update_available_title">New version available: %1$s</string>

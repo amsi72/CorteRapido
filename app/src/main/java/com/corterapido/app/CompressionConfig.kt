@@ -111,17 +111,17 @@ data class CompressionConfig(
         var warning: String? = null
         val minSafeVideoBps = 180_000
 
+        val srcVideoBps = max(minSafeVideoBps, srcBitrate - audioBps)
         if (preset == CompressionPreset.TARGET_SIZE) {
             val targetBytes = (targetSizeMb.coerceAtLeast(0.5f) * 1024f * 1024f * 0.94f).toLong()
             val totalBps = ((targetBytes * 8.0) / durationSec).toInt()
-            desiredVideoBps = totalBps - audioBps
+            desiredVideoBps = min(totalBps - audioBps, srcVideoBps)
             if (desiredVideoBps < minSafeVideoBps) {
                 desiredVideoBps = minSafeVideoBps
                 warning = context.getString(R.string.compress_target_too_small_warn)
             }
         } else {
-            val srcVideoBps = max(400_000, srcBitrate - audioBps)
-            desiredVideoBps = (srcVideoBps * effectiveScale() * codecFactor).toInt().coerceAtLeast(minSafeVideoBps)
+            desiredVideoBps = (max(400_000, srcVideoBps) * effectiveScale() * codecFactor).toInt().coerceAtLeast(minSafeVideoBps)
         }
 
         // Resolution & FPS: respect user-locked values; auto-adjust only unlocked dimensions

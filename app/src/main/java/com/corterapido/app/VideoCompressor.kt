@@ -8,10 +8,13 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
@@ -52,7 +55,17 @@ class VideoCompressor(private val context: Context) {
             plan: ResolvedCompressionPlan?,
             listener: Transformer.Listener
         ): Transformer {
-            val builder = Transformer.Builder(context).addListener(listener)
+            val decoderFactory = DefaultDecoderFactory.Builder(context)
+                .setEnableDecoderFallback(true)
+                .build()
+            val assetLoaderFactory = DefaultAssetLoaderFactory(
+                context,
+                decoderFactory,
+                Clock.DEFAULT
+            )
+            val builder = Transformer.Builder(context)
+                .setAssetLoaderFactory(assetLoaderFactory)
+                .addListener(listener)
             if (plan != null) {
                 val encoderFactory = DefaultEncoderFactory.Builder(context)
                     .setRequestedVideoEncoderSettings(
@@ -60,7 +73,7 @@ class VideoCompressor(private val context: Context) {
                             .setBitrate(plan.videoBitrateBps)
                             .build()
                     )
-                    .setEnableFallback(false)
+                    .setEnableFallback(true)
                     .build()
                 builder
                     .setVideoMimeType(plan.mimeType)

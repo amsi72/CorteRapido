@@ -303,6 +303,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var pendingCameraUri: Uri? = null
+    private var pendingCameraFile: File? = null
+
+    private val captureVideoLauncher = registerForActivityResult(
+        ActivityResultContracts.CaptureVideo()
+    ) { saved ->
+        val uri = pendingCameraUri
+        val file = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
+        if (saved && uri != null) {
+            selectedVideos.clear()
+            selectedVideos.add(uri)
+            hasUserRange = false
+            timeFilterEnabled = false
+            cropFilterEnabled = false
+            silenceFilterEnabled = false
+            compressFilterEnabled = false
+            onVideosUpdated()
+        } else {
+            try {
+                if (file != null && file.exists() && file.length() == 0L) file.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private val pickFolderLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
@@ -363,18 +390,19 @@ class MainActivity : AppCompatActivity() {
             setPadding(8.dp(), 6.dp(), 4.dp(), 6.dp())
         }
 
+        val topBtnHeight = 34.dp()
         val savePillBg = GradientDrawable().apply {
             setColor(appliedTheme.chip)
-            cornerRadius = 14.dp().toFloat()
+            cornerRadius = 17.dp().toFloat()
             setStroke(1.dp(), appliedTheme.borderAccent)
         }
         val saveLocationBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = savePillBg
-            setPadding(8.dp(), 6.dp(), 8.dp(), 6.dp())
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 6.dp()
+            setPadding(9.dp(), 0, 9.dp(), 0)
+            layoutParams = LinearLayout.LayoutParams(0, topBtnHeight, 1f).apply {
+                marginEnd = 5.dp()
             }
             setOnClickListener {
                 suppressLeavePrompt = true
@@ -383,7 +411,7 @@ class MainActivity : AppCompatActivity() {
         }
         saveLocationBtn.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_folder_save)
-            layoutParams = LinearLayout.LayoutParams(16.dp(), 16.dp()).apply { marginEnd = 5.dp() }
+            layoutParams = LinearLayout.LayoutParams(15.dp(), 15.dp()).apply { marginEnd = 5.dp() }
         })
         folderStatusText = TextView(this).apply {
             text = getString(R.string.folder_label, StorageHelper.getFolderDisplayName(this@MainActivity))
@@ -399,17 +427,16 @@ class MainActivity : AppCompatActivity() {
 
         val selectBtnBg = GradientDrawable().apply {
             setColor(appliedTheme.primary)
-            cornerRadius = 16.dp().toFloat()
+            cornerRadius = 17.dp().toFloat()
         }
         val selectBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = selectBtnBg
-            setPadding(10.dp(), 6.dp(), 10.dp(), 6.dp())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = 2.dp() }
+            setPadding(9.dp(), 0, 9.dp(), 0)
+            layoutParams = LinearLayout.LayoutParams(0, topBtnHeight, 1f).apply {
+                marginEnd = 5.dp()
+            }
             setOnClickListener {
                 suppressLeavePrompt = true
                 pickVideosLauncher.launch(arrayOf("video/*"))
@@ -418,13 +445,36 @@ class MainActivity : AppCompatActivity() {
         selectBtn.addView(TextView(this).apply {
             text = getString(R.string.select_videos)
             setTextColor(Color.WHITE)
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         })
         topBar.addView(selectBtn)
+
+        val cameraBtnBg = GradientDrawable().apply {
+            setColor(appliedTheme.chip)
+            cornerRadius = 17.dp().toFloat()
+            setStroke(1.dp(), appliedTheme.borderAccent)
+        }
+        val cameraBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = cameraBtnBg
+            contentDescription = getString(R.string.camera_record_desc)
+            layoutParams = LinearLayout.LayoutParams(topBtnHeight, topBtnHeight).apply {
+                marginEnd = 2.dp()
+            }
+            setOnClickListener { launchCameraCapture() }
+        }
+        cameraBtn.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_camera)
+            imageTintList = ColorStateList.valueOf(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(17.dp(), 17.dp())
+        })
+        topBar.addView(cameraBtn)
 
         topBar.addView(ImageButton(this).apply {
             setImageResource(R.drawable.ic_float)
@@ -3007,11 +3057,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun launchCameraCapture() {
+        try {
+            suppressLeavePrompt = true
+            val dir = StorageHelper.getDefaultMoviesDir(this)
+            val file = File(dir, "camera_${System.currentTimeMillis()}.mp4")
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            pendingCameraFile = file
+            pendingCameraUri = uri
+            captureVideoLauncher.launch(uri)
+        } catch (_: Exception) {
+            suppressLeavePrompt = false
+            Toast.makeText(this, getString(R.string.camera_unavailable), Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun startProcessingService(intent: Intent, initialMsg: String) {
         if (VideoProcessingService.isRunning) {
             Toast.makeText(this, getString(R.string.toast_busy), Toast.LENGTH_SHORT).show()
             return
         }
+        exoPlayer?.pause()
         processingBanner.text = initialMsg
         processingBanner.visibility = View.VISIBLE
         ContextCompat.startForegroundService(this, intent)
