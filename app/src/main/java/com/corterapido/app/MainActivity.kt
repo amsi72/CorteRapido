@@ -58,6 +58,8 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -1284,6 +1286,10 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_language, R.string.menu_language) {
+            showLanguageDialog()
+        })
+        mainMenuCard.addView(makeDivider())
         mainMenuCard.addView(makeCalcFlowMenuItem(R.drawable.ic_support, R.string.menu_support) {
             suppressLeavePrompt = true
             startActivity(Intent(this@MainActivity, SupportActivity::class.java))
@@ -1316,6 +1322,37 @@ class MainActivity : AppCompatActivity() {
         if (::mainMenuOverlay.isInitialized) {
             mainMenuOverlay.visibility = View.GONE
         }
+    }
+
+    private fun showLanguageDialog() {
+        val options = arrayOf(
+            getString(R.string.language_system),
+            getString(R.string.language_pt),
+            getString(R.string.language_en),
+            getString(R.string.language_es)
+        )
+        val tags = arrayOf("", "pt", "en", "es")
+        val currentTags = AppCompatDelegate.getApplicationLocales().toLanguageTags().lowercase()
+        val checkedIdx = when {
+            currentTags.startsWith("pt") -> 1
+            currentTags.startsWith("en") -> 2
+            currentTags.startsWith("es") -> 3
+            else -> 0
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.language_dialog_title)
+            .setSingleChoiceItems(options, checkedIdx) { dialog, which ->
+                val tag = tags.getOrElse(which) { "" }
+                val locales = if (tag.isEmpty()) {
+                    LocaleListCompat.getEmptyLocaleList()
+                } else {
+                    LocaleListCompat.forLanguageTags(tag)
+                }
+                AppCompatDelegate.setApplicationLocales(locales)
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun refreshCompressPanelUi() {
