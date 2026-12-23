@@ -2232,7 +2232,13 @@ class MainActivity : AppCompatActivity() {
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
             )
-            startActivity(intent)
+            if (runCatching { startActivity(intent) }.isFailure) {
+                val details = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+                runCatching { startActivity(details) }
+            }
             return
         }
         val svcIntent = Intent(this, FloatingWindowService::class.java).apply {
@@ -3080,7 +3086,10 @@ class MainActivity : AppCompatActivity() {
         exoPlayer?.pause()
         processingBanner.text = initialMsg
         processingBanner.visibility = View.VISIBLE
-        ContextCompat.startForegroundService(this, intent)
+        if (runCatching { ContextCompat.startForegroundService(this, intent) }.isFailure) {
+            processingBanner.visibility = View.GONE
+            Toast.makeText(this, getString(R.string.status_failed, "FGS"), Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun attachCombinedExtras(

@@ -11,8 +11,8 @@ android {
         applicationId = "com.corterapido.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.0"
+        versionCode = 15
+        versionName = "1.1"
     }
 
     signingConfigs {
@@ -66,4 +66,5 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    testImplementation("junit:junit:4.13.2")
 }

@@ -220,17 +220,18 @@ class SupportActivity : AppCompatActivity() {
             )
         }
         copyPixBtn.setOnClickListener {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Pix", PIX_KEY))
-            Toast.makeText(this, getString(R.string.support_pix_copied), Toast.LENGTH_SHORT).show()
-            copyPixBtn.text = getString(R.string.support_pix_copied)
-            copyPixBtn.background = copyBtnBgDone
-            resetCopyRunnable?.let { uiHandler.removeCallbacks(it) }
-            resetCopyRunnable = Runnable {
-                copyPixBtn.text = getString(R.string.support_pix_copy)
-                copyPixBtn.background = copyBtnBgNormal
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("Pix", PIX_KEY)) }.isSuccess) {
+                Toast.makeText(this, getString(R.string.support_pix_copied), Toast.LENGTH_SHORT).show()
+                copyPixBtn.text = getString(R.string.support_pix_copied)
+                copyPixBtn.background = copyBtnBgDone
+                resetCopyRunnable?.let { uiHandler.removeCallbacks(it) }
+                resetCopyRunnable = Runnable {
+                    copyPixBtn.text = getString(R.string.support_pix_copy)
+                    copyPixBtn.background = copyBtnBgNormal
+                }
+                uiHandler.postDelayed(resetCopyRunnable!!, 2500L)
             }
-            uiHandler.postDelayed(resetCopyRunnable!!, 2500L)
         }
         pixCard.addView(copyPixBtn)
         content.addView(pixCard)

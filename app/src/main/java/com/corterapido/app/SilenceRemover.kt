@@ -127,21 +127,32 @@ class SilenceRemover(private val context: Context) {
             }
 
             mainHandler.post {
-                val transformer = VideoCompressor.buildTransformer(context, plan, listener)
-                transformerRef.set(transformer)
-                transformer.start(composition, outputPath)
+                try {
+                    val transformer = VideoCompressor.buildTransformer(context, plan, listener)
+                    transformerRef.set(transformer)
+                    transformer.start(composition, outputPath)
+                } catch (t: Throwable) {
+                    errorRef.set(t)
+                    latch.countDown()
+                }
             }
 
             val progressHolder = ProgressHolder()
-            while (latch.count > 0) {
-                mainHandler.post {
-                    val transformer = transformerRef.get() ?: return@post
-                    val state = transformer.getProgress(progressHolder)
-                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                        onProgress(progressHolder.progress)
+            try {
+                while (latch.count > 0) {
+                    mainHandler.post {
+                        val transformer = transformerRef.get() ?: return@post
+                        val state = transformer.getProgress(progressHolder)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            onProgress(progressHolder.progress)
+                        }
                     }
+                    Thread.sleep(100)
                 }
-                Thread.sleep(100)
+            } catch (ie: InterruptedException) {
+                mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
+                Thread.currentThread().interrupt()
+                return@withContext Result.failure(ie)
             }
 
             val error = errorRef.get()
@@ -203,8 +214,16 @@ class SilenceRemover(private val context: Context) {
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            var sampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var channelCount = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var sampleRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else {
+                44100
+            }
+            var channelCount = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else {
+                1
+            }
             val stopReadUs = (safeEnd + 500L) * 1000L
 
             while (!outputDone) {

@@ -175,7 +175,9 @@ class AboutActivity : AppCompatActivity() {
         }
 
         content.addView(buildActionRow(R.drawable.ic_github, getString(R.string.about_github)) {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL)))
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL)))
+            }
         })
 
         content.addView(buildActionRow(R.drawable.ic_mail, getString(R.string.about_feedback)) {
@@ -195,7 +197,9 @@ class AboutActivity : AppCompatActivity() {
                 .setMessage(R.string.about_privacy_text)
                 .setPositiveButton(R.string.ok, null)
                 .setNeutralButton(R.string.about_privacy_full) { _, _ ->
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_URL)))
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_URL)))
+                    }
                 }
                 .show()
         })
@@ -332,7 +336,9 @@ class AboutActivity : AppCompatActivity() {
     private fun checkUpdatesNow() {
         Toast.makeText(this, getString(R.string.update_checking), Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
-            when (val result = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)) {
+            val result = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)
+            if (isFinishing || isDestroyed) return@launch
+            when (result) {
                 is UpdateCheckResult.UpdateAvailable -> {
                     val actionLabelRes = if (result.apkUrl != null) {
                         R.string.update_install_now

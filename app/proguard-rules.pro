@@ -5,3 +5,10 @@
 -dontwarn org.checkerframework.**
 -dontwarn com.google.j2objc.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
+
+-keep public class com.corterapido.app.MainActivity { *; }
+-keep public class com.corterapido.app.AboutActivity { *; }
+-keep public class com.corterapido.app.SupportActivity { *; }
+-keep public class com.corterapido.app.CompressionSettingsActivity { *; }
+-keep public class com.corterapido.app.VideoProcessingService { *; }
+-keep public class com.corterapido.app.FloatingWindowService { *; }

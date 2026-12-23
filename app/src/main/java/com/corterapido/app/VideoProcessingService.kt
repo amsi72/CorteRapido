@@ -99,12 +99,22 @@ class VideoProcessingService : Service() {
             return START_NOT_STICKY
         }
 
+        if (isRunning) {
+            return START_NOT_STICKY
+        }
+
         ensureChannel()
         val initialNotif = buildNotification(getString(R.string.notif_processing_title), 0)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID, initialNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
-        } else {
-            startForeground(NOTIF_ID, initialNotif)
+        val fgStarted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIF_ID, initialNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+            } else {
+                startForeground(NOTIF_ID, initialNotif)
+            }
+        }.isSuccess
+        if (!fgStarted) {
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         acquireCpuWakeLock()
@@ -605,8 +615,10 @@ class VideoProcessingService : Service() {
     }
 
     private fun updateNotification(text: String, progress: Int) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification(text, progress))
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIF_ID, buildNotification(text, progress))
+        }
     }
 
     override fun onDestroy() {

@@ -265,7 +265,7 @@ class FloatingWindowService : Service() {
             val openIntent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
-            startActivity(openIntent)
+            runCatching { startActivity(openIntent) }
             stopSelf()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(

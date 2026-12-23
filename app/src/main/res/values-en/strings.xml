@@ -200,7 +200,7 @@
     <string name="about_copyright">© 2026 Amsi72.</string>
     <string name="about_rights">All rights reserved.</string>
     <string name="about_privacy_text">Corte Rápido processes all your videos 100% locally on your device.\n\n• No videos or personal data are sent to external servers.\n• There are no ads, trackers, analytics SDKs, or telemetry collection.\n• Internet access is only used when you check for updates on GitHub Releases.</string>
-    <string name="about_changelog">v1.0 (1)\n• Initial release of Corte Rápido</string>
+    <string name="about_changelog">v1.1 (15)\n• Hardened updater security (strict HTTPS, fail-closed APK signature validation, and download size limits)\n• Fixed deadlocks in video processing engines, silence removal metadata handling, and background service concurrency\n• Added safer intent, permission, clipboard handling, and SAF temporary file cleanup\n\nv1.0 (1)\n• Initial release of Corte Rápido</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_up_to_date">You are already using the latest version (%1$s).</string>
     <string name="update_available_title">New version available: %1$s</string>

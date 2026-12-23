@@ -65,21 +65,32 @@ class VideoCropper(private val context: Context) {
             }
 
             mainHandler.post {
-                val transformer = VideoCompressor.buildTransformer(context, plan, listener)
-                transformerRef.set(transformer)
-                transformer.start(editedItem, outputPath)
+                try {
+                    val transformer = VideoCompressor.buildTransformer(context, plan, listener)
+                    transformerRef.set(transformer)
+                    transformer.start(editedItem, outputPath)
+                } catch (t: Throwable) {
+                    errorRef.set(t)
+                    latch.countDown()
+                }
             }
 
             val progressHolder = ProgressHolder()
-            while (latch.count > 0) {
-                mainHandler.post {
-                    val transformer = transformerRef.get() ?: return@post
-                    val state = transformer.getProgress(progressHolder)
-                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                        onProgress(progressHolder.progress)
+            try {
+                while (latch.count > 0) {
+                    mainHandler.post {
+                        val transformer = transformerRef.get() ?: return@post
+                        val state = transformer.getProgress(progressHolder)
+                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            onProgress(progressHolder.progress)
+                        }
                     }
+                    Thread.sleep(100)
                 }
-                Thread.sleep(100)
+            } catch (ie: InterruptedException) {
+                mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
+                Thread.currentThread().interrupt()
+                return@withContext Result.failure(ie)
             }
 
             val error = errorRef.get()

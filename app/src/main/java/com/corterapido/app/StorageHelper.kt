@@ -129,17 +129,19 @@ object StorageHelper {
                 )
             )
 
+        var createdUri: Uri? = null
         return try {
             val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
-            val createdUri = DocumentsContract.createDocument(
+            val docUri = DocumentsContract.createDocument(
                 context.contentResolver,
                 parentDocUri,
                 "video/mp4",
                 fileName
             ) ?: throw IllegalStateException("Não foi possível criar arquivo na pasta escolhida.")
+            createdUri = docUri
 
-            context.contentResolver.openOutputStream(createdUri)?.use { out ->
+            context.contentResolver.openOutputStream(docUri)?.use { out ->
                 workFile.inputStream().use { input ->
                     input.copyTo(out)
                 }
@@ -149,11 +151,14 @@ object StorageHelper {
             Result.success(
                 SavedFileResult(
                     displayPath = "${getFolderDisplayName(context)}/$fileName",
-                    contentUri = createdUri,
+                    contentUri = docUri,
                     localFilePath = null
                 )
             )
         } catch (_: Exception) {
+            createdUri?.let { orphan ->
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, orphan) }
+            }
             try {
                 val fallback = File(getDefaultMoviesDir(context), fileName)
                 if (workFile.absolutePath != fallback.absolutePath) {

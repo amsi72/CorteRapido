@@ -200,7 +200,7 @@
     <string name="about_copyright">© 2026 Amsi72.</string>
     <string name="about_rights">Todos los derechos reservados.</string>
     <string name="about_privacy_text">Corte Rápido procesa todos tus videos 100% localmente en el dispositivo.\n\n• Ningún video ni dato personal se envía a servidores externos.\n• No hay anuncios, rastreadores, SDKs de analítica ni recopilación de telemetría.\n• La conexión a internet solo se usa cuando buscas actualizaciones en GitHub Releases.</string>
-    <string name="about_changelog">v1.0 (1)\n• Lanzamiento inicial de Corte Rápido</string>
+    <string name="about_changelog">v1.1 (15)\n• Refuerzo de seguridad en el actualizador (HTTPS estricto, validación de firma del APK y límite de descarga)\n• Corrección de bloqueos en el motor de video, detección de silencios y concurrencia en segundo plano\n• Protección adicional en intents, permisos, portapapeles y limpieza de archivos temporales\n\nv1.0 (1)\n• Lanzamiento inicial de Corte Rápido</string>
     <string name="update_checking">Buscando actualizaciones…</string>
     <string name="update_up_to_date">Ya estás usando la versión más reciente (%1$s).</string>
     <string name="update_available_title">Nueva versión disponible: %1$s</string>
