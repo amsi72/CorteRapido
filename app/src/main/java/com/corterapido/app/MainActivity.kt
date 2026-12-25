@@ -457,16 +457,17 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(saveLocationBtn)
 
         val selectBtnBg = GradientDrawable().apply {
-            setColor(appliedTheme.primary)
+            setColor(appliedTheme.chip)
             cornerRadius = 17.dp().toFloat()
+            setStroke(1.dp(), appliedTheme.borderAccent)
         }
         val selectBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = selectBtnBg
-            setPadding(9.dp(), 0, 9.dp(), 0)
+            setPadding(8.dp(), 0, 8.dp(), 0)
             layoutParams = LinearLayout.LayoutParams(0, topBtnHeight, 1f).apply {
-                marginEnd = 5.dp()
+                marginEnd = 4.dp()
             }
             setOnClickListener {
                 suppressLeavePrompt = true
@@ -476,7 +477,7 @@ class MainActivity : AppCompatActivity() {
         selectBtn.addView(TextView(this).apply {
             text = getString(R.string.select_videos)
             setTextColor(Color.WHITE)
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
@@ -484,6 +485,35 @@ class MainActivity : AppCompatActivity() {
             ellipsize = TextUtils.TruncateAt.END
         })
         topBar.addView(selectBtn)
+
+        val topGenerateBg = GradientDrawable().apply {
+            setColor(appliedTheme.primary)
+            cornerRadius = 17.dp().toFloat()
+        }
+        val topGenerateBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = topGenerateBg
+            contentDescription = getString(R.string.btn_generate_video)
+            setPadding(11.dp(), 0, 11.dp(), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                topBtnHeight
+            ).apply {
+                marginEnd = 4.dp()
+            }
+            setOnClickListener { triggerTrimAction() }
+        }
+        topGenerateBtn.addView(TextView(this).apply {
+            text = getString(R.string.btn_generate_short)
+            setTextColor(Color.WHITE)
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            maxLines = 1
+        })
+        topBar.addView(topGenerateBtn)
 
         val cameraBtnBg = GradientDrawable().apply {
             setColor(appliedTheme.chip)
@@ -724,7 +754,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun makeSmallStripIconBtn(iconRes: Int, descRes: Int, marginEndDp: Int, action: () -> Unit): FrameLayout {
+        fun makeSmallStripIconBtn(iconRes: Int, descRes: Int, widthDp: Int, heightDp: Int, iconDp: Int, marginEndDp: Int, action: () -> Unit): FrameLayout {
             val bg = GradientDrawable().apply {
                 setColor(appliedTheme.chip)
                 cornerRadius = 10.dp().toFloat()
@@ -735,21 +765,21 @@ class MainActivity : AppCompatActivity() {
                 contentDescription = getString(descRes)
                 isClickable = true
                 isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(28.dp(), 28.dp()).apply {
+                layoutParams = LinearLayout.LayoutParams(widthDp.dp(), heightDp.dp()).apply {
                     marginEnd = marginEndDp.dp()
                 }
                 setOnClickListener { action() }
                 addView(ImageView(this@MainActivity).apply {
                     setImageResource(iconRes)
-                    layoutParams = FrameLayout.LayoutParams(15.dp(), 15.dp(), Gravity.CENTER)
+                    layoutParams = FrameLayout.LayoutParams(iconDp.dp(), iconDp.dp(), Gravity.CENTER)
                 })
             }
         }
 
-        val prevFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 3) {
+        val prevFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 42, 34, 21, 5) {
             stepFrame(-1)
         }
-        val nextFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 5) {
+        val nextFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 42, 34, 21, 6) {
             stepFrame(1)
         }
 
@@ -762,62 +792,35 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = miniChipBg
-            setPadding(6.dp(), 0, 6.dp(), 0)
+            setPadding(8.dp(), 0, 8.dp(), 0)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                28.dp()
-            ).apply { marginEnd = 4.dp() }
+                34.dp()
+            ).apply { marginEnd = 5.dp() }
             setOnClickListener { showSpeedDialog() }
         }
         speedBtn.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_speed)
-            layoutParams = LinearLayout.LayoutParams(13.dp(), 13.dp()).apply { marginEnd = 3.dp() }
+            layoutParams = LinearLayout.LayoutParams(14.dp(), 14.dp()).apply { marginEnd = 3.dp() }
         })
         speedBtnText = TextView(this).apply {
             text = formatSpeedShort(currentSpeed)
             setTextColor(Color.WHITE)
-            textSize = 10.5f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
         speedBtn.addView(speedBtnText)
 
-        val fullscreenBtn = makeSmallStripIconBtn(R.drawable.ic_fullscreen, R.string.fullscreen_enter, 5) {
+        val fullscreenBtn = makeSmallStripIconBtn(R.drawable.ic_fullscreen, R.string.fullscreen_enter, 34, 34, 17, 0) {
             enterFullscreen()
         }
-
-        val compactGenerateBg = GradientDrawable().apply {
-            setColor(appliedTheme.primary)
-            cornerRadius = 10.dp().toFloat()
-        }
-        val compactGenerateBtn = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = compactGenerateBg
-            contentDescription = getString(R.string.btn_generate_video)
-            setPadding(10.dp(), 0, 10.dp(), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                28.dp()
-            )
-            setOnClickListener { triggerTrimAction() }
-        }
-        compactGenerateBtn.addView(TextView(this).apply {
-            text = getString(R.string.btn_generate_short)
-            setTextColor(Color.WHITE)
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-            maxLines = 1
-        })
 
         playerControlsStrip.addView(liveTimeText)
         playerControlsStrip.addView(prevFrameBtn)
         playerControlsStrip.addView(nextFrameBtn)
         playerControlsStrip.addView(speedBtn)
         playerControlsStrip.addView(fullscreenBtn)
-        playerControlsStrip.addView(compactGenerateBtn)
 
         trimActionRow = buildTrimActionRow(dp).apply {
             setPadding(0, 6.dp(), 0, 0)
@@ -1383,10 +1386,10 @@ class MainActivity : AppCompatActivity() {
         val handleBg = GradientDrawable().apply {
             setColor(appliedTheme.bar)
             cornerRadii = floatArrayOf(
+                0f, 0f,
                 16.dp().toFloat(), 16.dp().toFloat(),
-                0f, 0f,
-                0f, 0f,
-                16.dp().toFloat(), 16.dp().toFloat()
+                16.dp().toFloat(), 16.dp().toFloat(),
+                0f, 0f
             )
             setStroke(1.dp(), appliedTheme.borderAccent)
         }
@@ -1399,11 +1402,11 @@ class MainActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(
                 28.dp(),
                 84.dp(),
-                Gravity.END or Gravity.CENTER_VERTICAL
+                Gravity.START or Gravity.CENTER_VERTICAL
             )
             setOnClickListener { showSideRail() }
             addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_chevron_left)
+                setImageResource(R.drawable.ic_chevron_right)
                 imageTintList = ColorStateList.valueOf(appliedTheme.accentLight)
                 layoutParams = FrameLayout.LayoutParams(20.dp(), 20.dp(), Gravity.CENTER)
             })
@@ -1427,10 +1430,10 @@ class MainActivity : AppCompatActivity() {
         val railBg = GradientDrawable().apply {
             setColor(appliedTheme.bar)
             cornerRadii = floatArrayOf(
+                0f, 0f,
                 18.dp().toFloat(), 18.dp().toFloat(),
-                0f, 0f,
-                0f, 0f,
-                18.dp().toFloat(), 18.dp().toFloat()
+                18.dp().toFloat(), 18.dp().toFloat(),
+                0f, 0f
             )
             setStroke(1.dp(), appliedTheme.borderAccent)
         }
@@ -1446,7 +1449,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(
                 74.dp(),
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.END or Gravity.CENTER_VERTICAL
+                Gravity.START or Gravity.CENTER_VERTICAL
             )
         }
 
@@ -1460,7 +1463,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = 2.dp() }
             setOnClickListener { hideSideRail() }
             addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_chevron_right)
+                setImageResource(R.drawable.ic_chevron_left)
                 imageTintList = ColorStateList.valueOf(appliedTheme.accentLight)
                 layoutParams = FrameLayout.LayoutParams(22.dp(), 22.dp(), Gravity.CENTER)
             })
@@ -1566,7 +1569,7 @@ class MainActivity : AppCompatActivity() {
         railScroll.addView(sideRailPanel)
         railOuter.addView(railScroll)
 
-        // Pop-out filters card positioned to the left of the expanded rail
+        // Pop-out filters card positioned to the right of the left-edge expanded rail
         val popupBg = GradientDrawable().apply {
             setColor(appliedTheme.card)
             cornerRadius = 16.dp().toFloat()
@@ -1583,9 +1586,9 @@ class MainActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(
                 172.dp(),
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.END or Gravity.CENTER_VERTICAL
+                Gravity.START or Gravity.CENTER_VERTICAL
             ).apply {
-                marginEnd = 82.dp()
+                marginStart = 82.dp()
             }
         }
         railFiltersPopup.addView(TextView(this).apply {
@@ -1632,7 +1635,7 @@ class MainActivity : AppCompatActivity() {
         val railOuter = sideRailOverlay.getChildAt(1)
         val lp = railOuter.layoutParams as FrameLayout.LayoutParams
         lp.height = FrameLayout.LayoutParams.WRAP_CONTENT
-        lp.rightMargin = mainUiLayout.paddingRight
+        lp.leftMargin = mainUiLayout.paddingLeft
         railOuter.layoutParams = lp
         if (::sideRailPanel.isInitialized) {
             val scrollParent = sideRailPanel.parent as? ScrollView
@@ -1642,7 +1645,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         (railFiltersPopup.layoutParams as? FrameLayout.LayoutParams)?.let { plp ->
-            plp.marginEnd = mainUiLayout.paddingRight + (82 * dp).toInt()
+            plp.marginStart = mainUiLayout.paddingLeft + (82 * dp).toInt()
             railFiltersPopup.layoutParams = plp
         }
         isRailFiltersExpanded = false
@@ -2215,7 +2218,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun makeFsIconBtn(iconRes: Int, descRes: Int, marginEndDp: Int, action: () -> Unit): FrameLayout {
+        fun makeFsIconBtn(iconRes: Int, descRes: Int, widthDp: Int, marginEndDp: Int, action: () -> Unit): FrameLayout {
             return FrameLayout(this).apply {
                 background = GradientDrawable().apply {
                     setColor(appliedTheme.chipActive)
@@ -2225,21 +2228,21 @@ class MainActivity : AppCompatActivity() {
                 contentDescription = getString(descRes)
                 isClickable = true
                 isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(32.dp(), 30.dp()).apply {
+                layoutParams = LinearLayout.LayoutParams(widthDp.dp(), 34.dp()).apply {
                     marginEnd = marginEndDp.dp()
                 }
                 setOnClickListener { action() }
                 addView(ImageView(this@MainActivity).apply {
                     setImageResource(iconRes)
-                    layoutParams = FrameLayout.LayoutParams(16.dp(), 16.dp(), Gravity.CENTER)
+                    layoutParams = FrameLayout.LayoutParams(20.dp(), 20.dp(), Gravity.CENTER)
                 })
             }
         }
 
-        val fsPrevBtn = makeFsIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 4) {
+        val fsPrevBtn = makeFsIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 42, 5) {
             stepFrame(-1)
         }
-        val fsNextBtn = makeFsIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 6) {
+        val fsNextBtn = makeFsIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 42, 6) {
             stepFrame(1)
         }
 
@@ -3006,7 +3009,7 @@ class MainActivity : AppCompatActivity() {
         fun Int.dp() = (this * dp).toInt()
 
         topBar.setPadding(8.dp(), if (isLandscape) 4.dp() else 6.dp(), 4.dp(), if (isLandscape) 4.dp() else 6.dp())
-        contentLayout.setPadding(if (isLandscape) 6.dp() else 8.dp(), if (isLandscape) 4.dp() else 6.dp(), if (isLandscape) 34.dp() else 14.dp(), if (isLandscape) 4.dp() else 6.dp())
+        contentLayout.setPadding(if (isLandscape) 34.dp() else 14.dp(), if (isLandscape) 4.dp() else 6.dp(), if (isLandscape) 6.dp() else 8.dp(), if (isLandscape) 4.dp() else 6.dp())
 
         val cardPadH = if (isLandscape) 6.dp() else 8.dp()
         val cardPadV = if (isLandscape) 4.dp() else 6.dp()
@@ -3454,7 +3457,6 @@ class MainActivity : AppCompatActivity() {
         timelineTrimView.updateRange(pos, newEnd, notify = false)
         updateActiveFiltersUi()
         refreshCounterNow()
-        Toast.makeText(this, getString(R.string.toast_marked_start, formatMinSecCs(pos)), Toast.LENGTH_SHORT).show()
     }
 
     private fun markEndFromPlayback() {
@@ -3470,7 +3472,6 @@ class MainActivity : AppCompatActivity() {
         timelineTrimView.updateRange(newStart, pos, notify = false)
         updateActiveFiltersUi()
         refreshCounterNow()
-        Toast.makeText(this, getString(R.string.toast_marked_end, formatMinSecCs(pos)), Toast.LENGTH_SHORT).show()
     }
 
     private fun stepFrame(deltaFrames: Int) {
@@ -3504,7 +3505,6 @@ class MainActivity : AppCompatActivity() {
         pendingRemoveStartMs = pos
         timelineTrimView.setPendingRemoveStart(pos)
         updateRemovedSegmentsUi()
-        Toast.makeText(this, getString(R.string.toast_remove_start_marked, formatMinSecCs(pos)), Toast.LENGTH_SHORT).show()
     }
 
     private fun markRemoveEndFromPlayback() {
@@ -3539,11 +3539,6 @@ class MainActivity : AppCompatActivity() {
         updateRemovedSegmentsUi()
         updateActiveFiltersUi()
         refreshCounterNow()
-        Toast.makeText(
-            this,
-            getString(R.string.toast_segment_removed, formatMinSecCs(segStart), formatMinSecCs(segEnd)),
-            Toast.LENGTH_SHORT
-        ).show()
     }
 
     private fun undoLastRemovedSegment() {
