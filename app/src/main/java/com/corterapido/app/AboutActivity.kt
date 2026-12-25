@@ -277,6 +277,134 @@ class AboutActivity : AppCompatActivity() {
         content.addView(historyRow)
         content.addView(changelogText)
 
+        content.addView(View(this).apply {
+            setBackgroundColor(theme.border)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1.dp()).apply {
+                topMargin = 10.dp()
+                bottomMargin = 16.dp()
+            }
+        })
+
+        content.addView(TextView(this).apply {
+            text = getString(R.string.about_other_apps_title)
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(4.dp(), 0, 4.dp(), 12.dp())
+        })
+
+        data class OtherAppItem(
+            val name: String,
+            val descRes: Int,
+            val iconRes: Int,
+            val downloadUrl: String
+        )
+
+        val otherApps = listOf(
+            OtherAppItem(
+                name = "CalcFloat",
+                descRes = R.string.other_app_calcfloat_desc,
+                iconRes = R.drawable.ic_other_app_calcfloat,
+                downloadUrl = "https://github.com/amsi72/CalcFloat/releases/latest"
+            ),
+            OtherAppItem(
+                name = "ClipFloat",
+                descRes = R.string.other_app_clipfloat_desc,
+                iconRes = R.drawable.ic_other_app_clipfloat,
+                downloadUrl = "https://github.com/amsi72/ClipFloat/releases/latest"
+            ),
+            OtherAppItem(
+                name = "WiFiDB",
+                descRes = R.string.other_app_wifidb_desc,
+                iconRes = R.drawable.ic_other_app_wifidb,
+                downloadUrl = "https://github.com/amsi72/WiFiDB/releases/latest"
+            ),
+            OtherAppItem(
+                name = "NotchKey",
+                descRes = R.string.other_app_notchkey_desc,
+                iconRes = R.drawable.ic_other_app_notchkey,
+                downloadUrl = "https://github.com/amsi72/NotchKey/releases/latest"
+            ),
+            OtherAppItem(
+                name = "TraceX",
+                descRes = R.string.other_app_tracex_desc,
+                iconRes = R.drawable.ic_other_app_tracex,
+                downloadUrl = "https://github.com/amsi72/TraceX/releases/latest"
+            )
+        )
+
+        otherApps.forEach { app ->
+            val openDownload: () -> Unit = {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.downloadUrl)))
+                }
+            }
+            val itemBg = GradientDrawable().apply {
+                setColor(theme.bar)
+                cornerRadius = 14.dp().toFloat()
+                setStroke(1.dp(), theme.border)
+            }
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = itemBg
+                setPadding(12.dp(), 10.dp(), 12.dp(), 10.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 10.dp() }
+                setOnClickListener { openDownload() }
+            }
+
+            val iconView = ImageView(this).apply {
+                setImageResource(app.iconRes)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = app.name
+                layoutParams = LinearLayout.LayoutParams(42.dp(), 42.dp()).apply {
+                    marginEnd = 12.dp()
+                }
+            }
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = 10.dp()
+                }
+            }
+            textCol.addView(TextView(this).apply {
+                text = app.name
+                setTextColor(Color.WHITE)
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            textCol.addView(TextView(this).apply {
+                text = getString(app.descRes)
+                setTextColor(Color.parseColor("#CBD5E1"))
+                textSize = 12f
+                setPadding(0, 2.dp(), 0, 0)
+            })
+
+            val dlBtnBg = GradientDrawable().apply {
+                setColor(theme.primary)
+                cornerRadius = 999.dp().toFloat()
+            }
+            val dlBtn = TextView(this).apply {
+                text = getString(R.string.about_other_apps_download)
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                background = dlBtnBg
+                setPadding(12.dp(), 7.dp(), 12.dp(), 7.dp())
+                setOnClickListener { openDownload() }
+            }
+
+            card.addView(iconView)
+            card.addView(textCol)
+            card.addView(dlBtn)
+            content.addView(card)
+        }
+
         val logo72 = ImageView(this).apply {
             setImageResource(R.drawable.logo_amsi72)
             layoutParams = LinearLayout.LayoutParams(74.dp(), 74.dp()).apply {

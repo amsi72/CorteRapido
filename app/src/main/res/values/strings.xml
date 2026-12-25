@@ -200,7 +200,14 @@
     <string name="about_copyright">© 2026 Amsi72.</string>
     <string name="about_rights">Todos os direitos reservados.</string>
     <string name="about_privacy_text">O Corte Rápido processa todos os seus vídeos 100% localmente no dispositivo.\n\n• Nenhum vídeo ou dado pessoal é enviado para servidores externos.\n• Não há anúncios, rastreadores, SDKs de analytics ou coleta de telemetria.\n• A conexão com a internet é usada apenas quando você verifica atualizações no GitHub Releases.</string>
-    <string name="about_changelog">v1.1 (15)\n• Reforço de segurança no atualizador (HTTPS estrito, validação de assinatura do APK e limite de download)\n• Correção de travamentos no motor de vídeo, remoção de silêncios e processamento em segundo plano\n• Proteção adicional em intents, permissões, área de transferência e limpeza de arquivos temporários\n\nv1.0 (1)\n• Lançamento inicial do Corte Rápido</string>
+    <string name="about_changelog">v1.2 (16)\n• Adicionada a seção \"Conheça meus outros apps\" na tela Sobre com ícones, descrições e links diretos para download\n\nv1.1 (15)\n• Reforço de segurança no atualizador (HTTPS estrito, validação de assinatura do APK e limite de download)\n• Correção de travamentos no motor de vídeo, remoção de silêncios e processamento em segundo plano\n• Proteção adicional em intents, permissões, área de transferência e limpeza de arquivos temporários\n\nv1.0 (1)\n• Lançamento inicial do Corte Rápido</string>
+    <string name="about_other_apps_title">Conheça meus outros apps</string>
+    <string name="about_other_apps_download">Baixar</string>
+    <string name="other_app_calcfloat_desc">Calculadora flutuante com temas e fita de cálculos</string>
+    <string name="other_app_clipfloat_desc">Área de transferência flutuante via Configurações Rápidas</string>
+    <string name="other_app_wifidb_desc">Cofre offline seguro de redes e senhas Wi-Fi</string>
+    <string name="other_app_notchkey_desc">Atalhos e gestos rápidos no recorte da câmera</string>
+    <string name="other_app_tracex_desc">Suíte de diagnóstico de rede e utilitários</string>
     <string name="update_checking">Verificando atualizações…</string>
     <string name="update_up_to_date">Você já está usando a versão mais recente (%1$s).</string>
     <string name="update_available_title">Nova versão disponível: %1$s</string>
