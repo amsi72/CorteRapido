@@ -126,6 +126,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_COMPRESS_ENABLED = "state_compress_enabled"
         private const val KEY_REMOVED_RANGES = "state_removed_ranges"
         private const val KEY_PENDING_REMOVE_START = "state_pending_remove_start"
+        private const val KEY_PENDING_CAMERA_URI = "state_pending_camera_uri"
+        private const val KEY_PENDING_CAMERA_PATH = "state_pending_camera_path"
+        internal const val SCRUB_SEEK_INTERVAL_MS = 90L
 
         fun computeFrameStepMs(fps: Int): Long {
             val safeFps = fps.coerceIn(15, 120)
@@ -234,6 +237,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fsPreviewApprovalBar: LinearLayout
     private lateinit var fsPreviewApprovalInfo: TextView
     private lateinit var fsPreviewApproveBtnText: TextView
+    private var isScrubbing = false
+    private var scrubTargetMs = 0L
+    private var lastScrubSeekSentAtMs = 0L
+    private val pendingScrubSeekRunnable = Runnable {
+        val player = exoPlayer ?: return@Runnable
+        if (!isScrubbing || selectedVideos.isEmpty()) return@Runnable
+        lastScrubSeekSentAtMs = android.os.SystemClock.uptimeMillis()
+        player.seekTo(scrubTargetMs)
+    }
     private var frameHoldDelta = 0
     private val frameHoldRunnable = object : Runnable {
         override fun run() {
@@ -330,7 +342,7 @@ class MainActivity : AppCompatActivity() {
     private val playbackTicker = object : Runnable {
         override fun run() {
             val player = exoPlayer
-            if (player != null && selectedVideos.isNotEmpty()) {
+            if (player != null && selectedVideos.isNotEmpty() && !isScrubbing) {
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 timelineTrimView.updatePlayhead(pos)
                 val counterText = buildLiveCounterText(pos)
@@ -399,10 +411,13 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
         if (treeUri != null) {
-            StorageHelper.saveOutputFolderUri(this, treeUri)
-            val name = StorageHelper.getFolderDisplayName(this)
-            folderStatusText.text = getString(R.string.folder_label, name)
-            Toast.makeText(this, getString(R.string.folder_updated, name), Toast.LENGTH_SHORT).show()
+            if (StorageHelper.saveOutputFolderUri(this, treeUri)) {
+                val name = StorageHelper.getFolderDisplayName(this)
+                folderStatusText.text = getString(R.string.folder_label, name)
+                Toast.makeText(this, getString(R.string.folder_updated, name), Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, getString(R.string.status_failed, "permissão da pasta"), Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -855,10 +870,13 @@ class MainActivity : AppCompatActivity() {
                 marginEnd = 6.dp()
             }
             onInteractionStart = {
-                if (isPreviewActive || isGeneratingPreview) stopLivePreview()
+                beginScrub()
             }
             onStepFrame = { delta ->
-                stepFrame(delta)
+                scrubByFrames(delta)
+            }
+            onInteractionEnd = {
+                endScrub()
             }
         }
 
@@ -2398,10 +2416,13 @@ class MainActivity : AppCompatActivity() {
                 marginEnd = 8.dp()
             }
             onInteractionStart = {
-                if (isPreviewActive || isGeneratingPreview) stopLivePreview()
+                beginScrub()
             }
             onStepFrame = { delta ->
-                stepFrame(delta)
+                scrubByFrames(delta)
+            }
+            onInteractionEnd = {
+                endScrub()
             }
         }
 
@@ -3571,6 +3592,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVideosUpdated() {
+        cancelPendingScrub()
         previewJob?.cancel()
         previewJob = null
         isGeneratingPreview = false
@@ -3619,7 +3641,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             VideoMeta(30_000L, 30, DEFAULT_VIDEO_RATIO)
         } finally {
-            retriever.release()
+            runCatching { retriever.release() }
         }
     }
 
@@ -3694,21 +3716,23 @@ class MainActivity : AppCompatActivity() {
             row.addView(makeOrderBtn("↑", index > 0, "#64B5F6") {
                 val moved = selectedVideos.removeAt(index)
                 selectedVideos.add(index - 1, moved)
-                updateMergePreview()
-                rebuildMergeOrderList()
+                onVideosUpdated()
             })
 
             row.addView(makeOrderBtn("↓", index < selectedVideos.lastIndex, "#64B5F6") {
                 val moved = selectedVideos.removeAt(index)
                 selectedVideos.add(index + 1, moved)
-                updateMergePreview()
-                rebuildMergeOrderList()
+                onVideosUpdated()
             })
 
             row.addView(makeOrderBtn("✕", true, "#EF5350") {
                 selectedVideos.removeAt(index)
-                updateMergePreview()
-                rebuildMergeOrderList()
+                if (index == 0 || selectedVideos.isEmpty()) {
+                    removedSegments.clear()
+                    pendingRemoveStartMs = null
+                    hasUserRange = false
+                }
+                onVideosUpdated()
             })
 
             mergeOrderListContainer.addView(row)
@@ -3746,7 +3770,8 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
             return
         }
-        val pos = player.currentPosition.coerceIn(100L, currentDurationMs)
+        val safeMax = max(100L, currentDurationMs)
+        val pos = player.currentPosition.coerceIn(100L, safeMax)
         val newStart = if (timelineTrimView.startMs >= pos - 100L) 0L else timelineTrimView.startMs
         hasUserRange = true
         timeFilterEnabled = true
@@ -3755,18 +3780,99 @@ class MainActivity : AppCompatActivity() {
         refreshCounterNow()
     }
 
-    private fun stepFrame(deltaFrames: Int) {
+    private fun beginScrub() {
+        val player = exoPlayer ?: return
+        if (selectedVideos.isEmpty()) return
+        if (isPreviewActive || isGeneratingPreview) {
+            stopLivePreview()
+        }
+        if (player.isPlaying) {
+            player.pause()
+        }
+        val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
+        if (!isScrubbing) {
+            scrubTargetMs = player.currentPosition.coerceIn(0L, maxPos)
+            lastScrubSeekSentAtMs = 0L
+            isScrubbing = true
+        }
+        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+    }
+
+    private fun scrubByFrames(deltaFrames: Int) {
         val player = exoPlayer
         if (player == null || selectedVideos.isEmpty()) {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
             return
+        }
+        if (!isScrubbing) {
+            beginScrub()
         }
         if (player.isPlaying) {
             player.pause()
         }
         val stepMs = computeFrameStepMs(currentFps)
         val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
+        scrubTargetMs = (scrubTargetMs + deltaFrames * stepMs).coerceIn(0L, maxPos)
+        timelineTrimView.updatePlayhead(scrubTargetMs)
+        val counterText = buildLiveCounterText(scrubTargetMs)
+        liveTimeText.text = counterText
+        if (isFullscreen && ::fullscreenTimeText.isInitialized) {
+            fullscreenTimeText.text = counterText
+        }
+
+        val now = android.os.SystemClock.uptimeMillis()
+        val elapsed = now - lastScrubSeekSentAtMs
+        uiHandler.removeCallbacks(pendingScrubSeekRunnable)
+        if (elapsed >= SCRUB_SEEK_INTERVAL_MS) {
+            lastScrubSeekSentAtMs = now
+            player.seekTo(scrubTargetMs)
+        } else {
+            uiHandler.postDelayed(pendingScrubSeekRunnable, SCRUB_SEEK_INTERVAL_MS - elapsed)
+        }
+    }
+
+    private fun endScrub() {
+        val wasScrubbing = isScrubbing
+        uiHandler.removeCallbacks(pendingScrubSeekRunnable)
+        isScrubbing = false
+        val player = exoPlayer ?: return
+        player.setSeekParameters(SeekParameters.EXACT)
+        if (wasScrubbing && selectedVideos.isNotEmpty()) {
+            val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
+            val exactTarget = scrubTargetMs.coerceIn(0L, maxPos)
+            player.seekTo(exactTarget)
+            timelineTrimView.updatePlayhead(exactTarget)
+            val counterText = buildLiveCounterText(exactTarget)
+            liveTimeText.text = counterText
+            if (isFullscreen && ::fullscreenTimeText.isInitialized) {
+                fullscreenTimeText.text = counterText
+            }
+        }
+    }
+
+    private fun cancelPendingScrub() {
+        uiHandler.removeCallbacks(pendingScrubSeekRunnable)
+        if (isScrubbing) {
+            isScrubbing = false
+            exoPlayer?.setSeekParameters(SeekParameters.EXACT)
+        }
+    }
+
+    private fun stepFrame(deltaFrames: Int) {
+        val player = exoPlayer
+        if (player == null || selectedVideos.isEmpty()) {
+            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            return
+        }
+        cancelPendingScrub()
+        if (player.isPlaying) {
+            player.pause()
+        }
+        player.setSeekParameters(SeekParameters.EXACT)
+        val stepMs = computeFrameStepMs(currentFps)
+        val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
         val targetMs = (player.currentPosition + deltaFrames * stepMs).coerceIn(0L, maxPos)
+        scrubTargetMs = targetMs
         player.seekTo(targetMs)
         timelineTrimView.updatePlayhead(targetMs)
         val counterText = buildLiveCounterText(targetMs)
@@ -4057,7 +4163,7 @@ class MainActivity : AppCompatActivity() {
 
         val onProgress: (Int) -> Unit = { progress ->
             runOnUiThread {
-                if (isGeneratingPreview) {
+                if (!isFinishing && !isDestroyed && isGeneratingPreview) {
                     processingBanner.text = getString(R.string.preview_generating, progress.coerceIn(0, 100))
                 }
             }
@@ -4187,7 +4293,7 @@ class MainActivity : AppCompatActivity() {
                 val durStr = formatMinSecCs(meta.durationMs)
                 val infoLabel = if (modeSnapshot == EditMode.SPLIT) {
                     val pos = splitSpinner.selectedItemPosition
-                    val sec = if (pos < splitPresets.size) splitPresets[pos] else ((splitCustomInput.text.toString().toIntOrNull() ?: 30) * (if (splitUnitSpinner.selectedItemPosition == 1) 60 else 1))
+                    val sec = if (pos in splitPresets.indices) splitPresets[pos] else ((splitCustomInput.text.toString().toIntOrNull() ?: 30) * (if (splitUnitSpinner.selectedItemPosition == 1) 60 else 1))
                     val parts = if (sec > 0) kotlin.math.ceil(meta.durationMs / (sec * 1000.0)).toInt().coerceAtLeast(1) else 1
                     getString(R.string.preview_split_info, parts, sec.coerceAtLeast(1)) + " • $sizeStr"
                 } else {
@@ -4227,7 +4333,7 @@ class MainActivity : AppCompatActivity() {
 
         if (previewMode == EditMode.SPLIT) {
             val pos = splitSpinner.selectedItemPosition
-            val durationSec = if (pos < splitPresets.size) {
+            val durationSec = if (pos in splitPresets.indices) {
                 splitPresets[pos]
             } else {
                 val rawValue = splitCustomInput.text.toString().toIntOrNull() ?: 0
@@ -4447,7 +4553,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun currentCropConfig(): CropConfig {
-        val preset = CropPreset.entries[cropSpinner.selectedItemPosition]
+        val presetIdx = cropSpinner.selectedItemPosition.coerceIn(0, CropPreset.entries.lastIndex)
+        val preset = CropPreset.entries[presetIdx]
         if (preset != CropPreset.FREE) {
             return CropConfig(preset = preset)
         }
@@ -4612,7 +4719,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun performSplit(uri: Uri) {
         val pos = splitSpinner.selectedItemPosition
-        val durationSec = if (pos < splitPresets.size) {
+        val durationSec = if (pos in splitPresets.indices) {
             splitPresets[pos]
         } else {
             val rawValue = splitCustomInput.text.toString().toIntOrNull() ?: 0
@@ -4729,9 +4836,15 @@ class MainActivity : AppCompatActivity() {
         }
         outState.putLongArray(KEY_REMOVED_RANGES, flat)
         outState.putLong(KEY_PENDING_REMOVE_START, pendingRemoveStartMs ?: -1L)
+        outState.putString(KEY_PENDING_CAMERA_URI, pendingCameraUri?.toString())
+        outState.putString(KEY_PENDING_CAMERA_PATH, pendingCameraFile?.absolutePath)
     }
 
     private fun restoreSavedState(state: Bundle) {
+        val savedCamUri = state.getString(KEY_PENDING_CAMERA_URI)
+        val savedCamPath = state.getString(KEY_PENDING_CAMERA_PATH)
+        pendingCameraUri = savedCamUri?.let { Uri.parse(it) }
+        pendingCameraFile = savedCamPath?.let { File(it) }
         val uris = state.getStringArrayList(KEY_URIS)
         if (!uris.isNullOrEmpty()) {
             selectedVideos.clear()
@@ -4804,7 +4917,7 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val result = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)
-            if (result is UpdateCheckResult.UpdateAvailable && !isFinishing) {
+            if (result is UpdateCheckResult.UpdateAvailable && !isFinishing && !isDestroyed) {
                 val actionLabelRes = if (result.apkUrl != null) {
                     R.string.update_install_now
                 } else {
@@ -4821,7 +4934,9 @@ class MainActivity : AppCompatActivity() {
                                 apkUrl = result.apkUrl,
                                 releaseUrl = result.releaseUrl
                             ) { msg ->
-                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                                if (!isFinishing && !isDestroyed) {
+                                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                                }
                             }
                         }
                     }
@@ -4865,6 +4980,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        cancelPendingScrub()
         stopFrameHold()
         releaseScreenWakeLock()
         super.onPause()
@@ -4872,6 +4988,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        cancelPendingScrub()
         stopFrameHold()
         releaseScreenWakeLock()
         uiHandler.removeCallbacks(playbackTicker)
@@ -4879,6 +4996,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingScrub()
         stopFrameHold()
         previewJob?.cancel()
         previewJob = null

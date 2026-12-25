@@ -53,7 +53,11 @@ class CompressionSettingsActivity : AppCompatActivity() {
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerBg) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
             view.setPadding(
                 12.dp() + bars.left,
                 12.dp() + bars.top,
@@ -351,6 +355,8 @@ class CompressionSettingsActivity : AppCompatActivity() {
                 val highPct = (highInput.text.toString().toIntOrNull() ?: 75).coerceIn(15, 95) / 100f
                 val medPct = (medInput.text.toString().toIntOrNull() ?: 50).coerceIn(10, 85) / 100f
                 val lowPct = (lowInput.text.toString().toIntOrNull() ?: 30).coerceIn(5, 70) / 100f
+                val safeMedPct = medPct.coerceAtMost(highPct)
+                val safeLowPct = lowPct.coerceAtMost(safeMedPct)
                 cfg = cfg.copy(
                     codec = chosenCodec,
                     maxHeight = resolutionValues.getOrElse(resSpinner.selectedItemPosition) { 0 },
@@ -360,8 +366,8 @@ class CompressionSettingsActivity : AppCompatActivity() {
                     autoAdjust = autoAdjustSwitch.isChecked,
                     deleteOriginalAfter = deleteOrigSwitch.isChecked,
                     highScale = highPct,
-                    mediumScale = medPct,
-                    lowScale = lowPct,
+                    mediumScale = safeMedPct,
+                    lowScale = safeLowPct,
                     fileNamePattern = patternInput.text.toString().trim().ifBlank { "{name}_{preset}_{codec}" }
                 )
                 CompressionPrefs.save(this@CompressionSettingsActivity, cfg)

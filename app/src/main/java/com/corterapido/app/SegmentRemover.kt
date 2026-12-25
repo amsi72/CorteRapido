@@ -149,7 +149,8 @@ class SegmentRemover(private val context: Context) {
                         uri = inputUri,
                         durationMs = durationMs,
                         rangeStartMs = segStart,
-                        rangeEndMs = segEnd
+                        rangeEndMs = segEnd,
+                        minKeepMs = MIN_SEGMENT_MS
                     )
                     nonSilent.addAll(detected)
                 }
@@ -188,62 +189,16 @@ class SegmentRemover(private val context: Context) {
             val sequence = EditedMediaItemSequence.Builder(editedItems).build()
             val composition = Composition.Builder(sequence).build()
 
-            val latch = CountDownLatch(1)
-            val errorRef = AtomicReference<Throwable?>(null)
-            val mainHandler = Handler(Looper.getMainLooper())
-            val transformerRef = AtomicReference<Transformer?>(null)
-
-            val listener = object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    onProgress(100)
-                    latch.countDown()
-                }
-
-                override fun onError(
-                    composition: Composition,
-                    exportResult: ExportResult,
-                    exportException: ExportException
-                ) {
-                    errorRef.set(exportException)
-                    latch.countDown()
-                }
+            TransformerRunner.run(
+                context = context,
+                plan = plan,
+                outputPath = outputPath,
+                onProgress = onProgress
+            ) { transformer ->
+                transformer.start(composition, outputPath)
             }
-
-            mainHandler.post {
-                try {
-                    val transformer = VideoCompressor.buildTransformer(context, plan, listener)
-                    transformerRef.set(transformer)
-                    transformer.start(composition, outputPath)
-                } catch (t: Throwable) {
-                    errorRef.set(t)
-                    latch.countDown()
-                }
-            }
-
-            val progressHolder = ProgressHolder()
-            try {
-                while (latch.count > 0) {
-                    mainHandler.post {
-                        val transformer = transformerRef.get() ?: return@post
-                        val state = transformer.getProgress(progressHolder)
-                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            onProgress(progressHolder.progress)
-                        }
-                    }
-                    Thread.sleep(100)
-                }
-            } catch (ie: InterruptedException) {
-                mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
-                Thread.currentThread().interrupt()
-                return@withContext Result.failure(ie)
-            }
-
-            val error = errorRef.get()
-            if (error != null) {
-                Result.failure(error)
-            } else {
-                Result.success(outputPath)
-            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }

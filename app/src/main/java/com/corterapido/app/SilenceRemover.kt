@@ -1,13 +1,12 @@
 package com.corterapido.app
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -15,15 +14,13 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.ProgressHolder
-import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.nio.ByteOrder
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -73,7 +70,8 @@ class SilenceRemover(private val context: Context) {
                 rangeEndMs = safeEnd,
                 thresholdDb = thresholdDb,
                 minSilenceMs = minSilenceMs,
-                paddingMs = paddingMs
+                paddingMs = paddingMs,
+                callerContext = currentCoroutineContext()
             )
 
             if (segments.isEmpty()) {
@@ -105,62 +103,16 @@ class SilenceRemover(private val context: Context) {
             val sequence = EditedMediaItemSequence.Builder(editedItems).build()
             val composition = Composition.Builder(sequence).build()
 
-            val latch = CountDownLatch(1)
-            val errorRef = AtomicReference<Throwable?>(null)
-            val mainHandler = Handler(Looper.getMainLooper())
-            val transformerRef = AtomicReference<Transformer?>(null)
-
-            val listener = object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    onProgress(100)
-                    latch.countDown()
-                }
-
-                override fun onError(
-                    composition: Composition,
-                    exportResult: ExportResult,
-                    exportException: ExportException
-                ) {
-                    errorRef.set(exportException)
-                    latch.countDown()
-                }
+            TransformerRunner.run(
+                context = context,
+                plan = plan,
+                outputPath = outputPath,
+                onProgress = onProgress
+            ) { transformer ->
+                transformer.start(composition, outputPath)
             }
-
-            mainHandler.post {
-                try {
-                    val transformer = VideoCompressor.buildTransformer(context, plan, listener)
-                    transformerRef.set(transformer)
-                    transformer.start(composition, outputPath)
-                } catch (t: Throwable) {
-                    errorRef.set(t)
-                    latch.countDown()
-                }
-            }
-
-            val progressHolder = ProgressHolder()
-            try {
-                while (latch.count > 0) {
-                    mainHandler.post {
-                        val transformer = transformerRef.get() ?: return@post
-                        val state = transformer.getProgress(progressHolder)
-                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            onProgress(progressHolder.progress)
-                        }
-                    }
-                    Thread.sleep(100)
-                }
-            } catch (ie: InterruptedException) {
-                mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
-                Thread.currentThread().interrupt()
-                return@withContext Result.failure(ie)
-            }
-
-            val error = errorRef.get()
-            if (error != null) {
-                Result.failure(error)
-            } else {
-                Result.success(outputPath)
-            }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -173,7 +125,9 @@ class SilenceRemover(private val context: Context) {
         rangeEndMs: Long? = null,
         thresholdDb: Double = -35.0,
         minSilenceMs: Long = 500L,
-        paddingMs: Long = 120L
+        paddingMs: Long = 120L,
+        minKeepMs: Long = 150L,
+        callerContext: CoroutineContext? = null
     ): List<Pair<Long, Long>> {
         val (safeStart, safeEnd) = resolveEffectiveRange(durationMs, rangeStartMs, rangeEndMs)
         if (safeEnd <= safeStart) return emptyList()
@@ -207,6 +161,9 @@ class SilenceRemover(private val context: Context) {
             }
 
             val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return listOf(safeStart to safeEnd)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                audioFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            }
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(audioFormat, null, null, 0)
             codec.start()
@@ -224,23 +181,43 @@ class SilenceRemover(private val context: Context) {
             } else {
                 1
             }
+            var pcmEncoding = if (
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+                audioFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)
+            ) {
+                audioFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            }
             val stopReadUs = (safeEnd + 500L) * 1000L
+            var idleIterations = 0
+            val maxIdleIterations = 300
 
             while (!outputDone) {
+                if (callerContext != null && !callerContext.isActive) {
+                    throw CancellationException("Análise de silêncio cancelada.")
+                }
+
+                var progressed = false
                 if (!inputDone) {
                     val inputIndex = codec.dequeueInputBuffer(10_000)
                     if (inputIndex >= 0) {
+                        progressed = true
                         val inputBuffer = codec.getInputBuffer(inputIndex)
                         if (inputBuffer != null) {
                             val sampleSize = extractor.readSampleData(inputBuffer, 0)
                             val sampleTimeUs = extractor.sampleTime
-                            if (sampleSize < 0 || (sampleTimeUs > stopReadUs)) {
+                            if (sampleSize < 0 || (sampleTimeUs >= 0L && sampleTimeUs > stopReadUs)) {
                                 codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                codec.queueInputBuffer(inputIndex, 0, sampleSize, sampleTimeUs, 0)
+                                val safeTimeUs = sampleTimeUs.coerceAtLeast(0L)
+                                codec.queueInputBuffer(inputIndex, 0, sampleSize, safeTimeUs, 0)
                                 extractor.advance()
                             }
+                        } else {
+                            codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
                         }
                     }
                 }
@@ -248,6 +225,7 @@ class SilenceRemover(private val context: Context) {
                 val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 10_000)
                 when {
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        progressed = true
                         val newFmt = codec.outputFormat
                         if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             sampleRate = newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -255,29 +233,35 @@ class SilenceRemover(private val context: Context) {
                         if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channelCount = newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                         }
+                        if (
+                            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
+                            newFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                        ) {
+                            pcmEncoding = newFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
                     }
                     outputIndex >= 0 -> {
+                        progressed = true
                         val outputBuffer = codec.getOutputBuffer(outputIndex)
                         if (outputBuffer != null && bufferInfo.size > 0) {
-                            outputBuffer.position(bufferInfo.offset)
-                            outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                            val shortBuffer = outputBuffer.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                            val sampleCount = shortBuffer.remaining()
-                            if (sampleCount > 0) {
-                                var sumSq = 0.0
-                                for (i in 0 until sampleCount) {
-                                    val s = shortBuffer.get(i).toDouble()
-                                    sumSq += s * s
-                                }
-                                val rms = sqrt(sumSq / sampleCount)
-                                val db = if (rms > 1.0) 20.0 * log10(rms / 32768.0) else -96.0
-                                val rawStartMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
-                                val frames = sampleCount.toDouble() / max(1, channelCount)
-                                val chunkMs = ((frames / max(1, sampleRate)) * 1000.0).toLong().coerceAtLeast(20L)
-                                val winStart = max(safeStart, rawStartMs)
-                                val winEnd = min(safeEnd, rawStartMs + chunkMs)
-                                if (db >= thresholdDb && winEnd > winStart) {
-                                    loudWindows.add(winStart to winEnd)
+                            val offset = bufferInfo.offset
+                            val end = offset + bufferInfo.size
+                            if (offset >= 0 && end <= outputBuffer.capacity() && end >= offset) {
+                                outputBuffer.clear()
+                                outputBuffer.limit(end)
+                                outputBuffer.position(offset)
+                                val slice = outputBuffer.slice().order(ByteOrder.LITTLE_ENDIAN)
+                                val (sampleCount, rmsNormalized) = computeNormalizedRms(slice, pcmEncoding)
+                                if (sampleCount > 0) {
+                                    val db = if (rmsNormalized > 1e-6) 20.0 * log10(rmsNormalized) else -96.0
+                                    val rawStartMs = (bufferInfo.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                                    val frames = sampleCount.toDouble() / max(1, channelCount)
+                                    val chunkMs = ((frames / max(1, sampleRate)) * 1000.0).toLong().coerceAtLeast(20L)
+                                    val winStart = max(safeStart, rawStartMs)
+                                    val winEnd = min(safeEnd, rawStartMs + chunkMs)
+                                    if (db >= thresholdDb && winEnd > winStart) {
+                                        loudWindows.add(winStart to winEnd)
+                                    }
                                 }
                             }
                         }
@@ -287,14 +271,22 @@ class SilenceRemover(private val context: Context) {
                         }
                     }
                 }
+
+                if (progressed) {
+                    idleIterations = 0
+                } else {
+                    idleIterations++
+                    if (idleIterations >= maxIdleIterations) {
+                        outputDone = true
+                    }
+                }
             }
         } finally {
-            try {
-                codec?.stop()
-                codec?.release()
-            } catch (_: Exception) {
+            codec?.let {
+                runCatching { it.stop() }
+                runCatching { it.release() }
             }
-            extractor.release()
+            runCatching { extractor.release() }
         }
 
         if (loudWindows.isEmpty()) return emptyList()
@@ -309,18 +301,55 @@ class SilenceRemover(private val context: Context) {
             if (nextStart - curEnd <= minSilenceMs) {
                 curEnd = max(curEnd, nextEnd)
             } else {
-                if (curEnd - curStart >= 150L) {
+                if (curEnd - curStart >= minKeepMs) {
                     merged.add(curStart to curEnd)
                 }
                 curStart = nextStart
                 curEnd = nextEnd
             }
         }
-        if (curEnd - curStart >= 150L) {
+        if (curEnd - curStart >= minKeepMs) {
             merged.add(curStart to curEnd)
         }
 
         return merged
+    }
+
+    private fun computeNormalizedRms(slice: java.nio.ByteBuffer, pcmEncoding: Int): Pair<Int, Double> {
+        return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val floatBuf = slice.asFloatBuffer()
+                val count = floatBuf.remaining()
+                if (count <= 0) return 0 to 0.0
+                var sumSq = 0.0
+                for (i in 0 until count) {
+                    val s = floatBuf.get(i).toDouble()
+                    if (s.isFinite()) sumSq += s * s
+                }
+                count to sqrt(sumSq / count)
+            }
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val count = slice.remaining()
+                if (count <= 0) return 0 to 0.0
+                var sumSq = 0.0
+                for (i in 0 until count) {
+                    val s = ((slice.get(i).toInt() and 0xFF) - 128) / 128.0
+                    sumSq += s * s
+                }
+                count to sqrt(sumSq / count)
+            }
+            else -> {
+                val shortBuf = slice.asShortBuffer()
+                val count = shortBuf.remaining()
+                if (count <= 0) return 0 to 0.0
+                var sumSq = 0.0
+                for (i in 0 until count) {
+                    val s = shortBuf.get(i).toDouble() / 32768.0
+                    sumSq += s * s
+                }
+                count to sqrt(sumSq / count)
+            }
+        }
     }
 
     fun readDurationMs(uri: Uri): Long {
@@ -331,7 +360,7 @@ class SilenceRemover(private val context: Context) {
         } catch (_: Exception) {
             0L
         } finally {
-            retriever.release()
+            runCatching { retriever.release() }
         }
     }
 }

@@ -40,6 +40,9 @@ data class CropConfig(
         if (!isActive()) return null
 
         if (preset == CropPreset.FREE) {
+            if (!leftPercent.isFinite() || !rightPercent.isFinite() || !topPercent.isFinite() || !bottomPercent.isFinite()) {
+                return null
+            }
             val safeLeft = leftPercent.coerceIn(0f, 95f)
             val safeRight = rightPercent.coerceIn(safeLeft + 5f, 100f)
             val safeTop = topPercent.coerceIn(0f, 95f)
@@ -83,7 +86,7 @@ data class CropConfig(
         } catch (_: Exception) {
             0 to 0
         } finally {
-            retriever.release()
+            runCatching { retriever.release() }
         }
     }
 }

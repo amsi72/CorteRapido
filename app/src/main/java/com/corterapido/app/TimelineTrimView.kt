@@ -265,13 +265,14 @@ class TimelineTrimView(context: Context) : View(context) {
 
         val previewTop = trackBottom + gapBetweenBars
         val previewBottom = previewTop + previewBarHeight
-        val minPreviewW = 80f * dp
+        val trackSpan = (right - left).coerceAtLeast(1f)
+        val effectiveMinW = (80f * dp).coerceAtMost(trackSpan)
         var pLeft = startX
         var pRight = endX
-        if (pRight - pLeft < minPreviewW) {
+        if (pRight - pLeft < effectiveMinW) {
             val mid = (pLeft + pRight) / 2f
-            pLeft = (mid - minPreviewW / 2f).coerceIn(left, right - minPreviewW)
-            pRight = pLeft + minPreviewW
+            pLeft = (mid - effectiveMinW / 2f).coerceIn(left, right - effectiveMinW)
+            pRight = pLeft + effectiveMinW
         }
         val previewRect = RectF(pLeft, previewTop, pRight, previewBottom)
         canvas.drawRoundRect(previewRect, cornerRadius, cornerRadius, newVideoFillPaint)
@@ -289,7 +290,7 @@ class TimelineTrimView(context: Context) : View(context) {
         }
         val clipSec = finalDurationMs / 1000.0
         val label = if (pRight - pLeft >= 125f * dp) {
-            String.format("Novo vídeo! (%.1fs)", clipSec)
+            context.getString(R.string.new_video_duration_badge, clipSec)
         } else {
             String.format("%.1fs", clipSec)
         }
@@ -297,32 +298,48 @@ class TimelineTrimView(context: Context) : View(context) {
         canvas.drawText(label, previewRect.centerX(), textY, textPaint)
     }
 
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val touchSlopPx = 28f * dp
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
+                val x = event.x
                 val startX = msToX(startMs)
                 val endX = msToX(endMs)
-                val distStart = abs(event.x - startX)
-                val distEnd = abs(event.x - endX)
+                val distStart = abs(x - startX)
+                val distEnd = abs(x - endX)
                 draggingMode = when {
                     distStart <= touchSlopPx && distStart <= distEnd -> 1
                     distEnd <= touchSlopPx -> 2
-                    event.x < (startX + endX) / 2f -> 1
+                    x < (startX + endX) / 2f -> 1
                     else -> 2
                 }
                 parent?.requestDisallowInterceptTouchEvent(true)
-                handleDrag(event.x)
+                handleDrag(x)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 if (draggingMode != 0) {
-                    handleDrag(event.x)
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx >= 0) {
+                        handleDrag(event.getX(idx))
+                    }
                     return true
                 }
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val pointerIndex = event.actionIndex
+                if (event.getPointerId(pointerIndex) == activePointerId) {
+                    val newIndex = if (pointerIndex == 0) 1 else 0
+                    activePointerId = if (newIndex < event.pointerCount) event.getPointerId(newIndex) else MotionEvent.INVALID_POINTER_ID
+                }
+                return true
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 draggingMode = 0
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
                 return true
             }

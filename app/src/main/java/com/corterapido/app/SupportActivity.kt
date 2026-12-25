@@ -47,7 +47,7 @@ class SupportActivity : AppCompatActivity() {
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerBg) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(
                 12.dp() + bars.left,
                 12.dp() + bars.top,
@@ -221,7 +221,7 @@ class SupportActivity : AppCompatActivity() {
         }
         copyPixBtn.setOnClickListener {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            if (runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("Pix", PIX_KEY)) }.isSuccess) {
+            if (clipboard != null && runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("Pix", PIX_KEY)) }.isSuccess) {
                 Toast.makeText(this, getString(R.string.support_pix_copied), Toast.LENGTH_SHORT).show()
                 copyPixBtn.text = getString(R.string.support_pix_copied)
                 copyPixBtn.background = copyBtnBgDone

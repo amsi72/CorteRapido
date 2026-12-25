@@ -31,7 +31,8 @@ data class ResolvedCompressionPlan(
     val mimeType: String,
     val removeAudio: Boolean,
     val estimatedBytes: Long,
-    val warningMessage: String? = null
+    val warningMessage: String? = null,
+    val audioBitrateBps: Int = 128_000
 )
 
 data class CompressionConfig(
@@ -52,6 +53,8 @@ data class CompressionConfig(
     companion object {
         const val RESOLUTION_AUTO = 0
         const val RESOLUTION_KEEP_ORIGINAL = -1
+        private const val MAX_VIDEO_BITRATE_BPS = 50_000_000L
+        private const val MIN_VIDEO_BITRATE_BPS = 180_000L
     }
 
     fun effectiveScale(): Float = when (preset) {
@@ -65,13 +68,70 @@ data class CompressionConfig(
         CompressionPreset.HIGH -> "alta"
         CompressionPreset.MEDIUM -> "media"
         CompressionPreset.LOW -> "baixa"
-        CompressionPreset.TARGET_SIZE -> "${targetSizeMb.roundToInt()}mb"
+        CompressionPreset.TARGET_SIZE -> "${(if (targetSizeMb.isFinite()) targetSizeMb else 10f).roundToInt()}mb"
+    }
+
+    fun resolveForVideos(context: Context, uris: List<Uri>): ResolvedCompressionPlan {
+        if (uris.size <= 1) {
+            return resolveForVideo(context, uris.first())
+        }
+        var totalDurationMs = 0L
+        var totalFileBytes = 0L
+        var maxOrientedH = 0
+        var maxFps = 0
+        var weightedBitrateNum = 0.0
+        var weightedDurationSec = 0.0
+
+        for (uri in uris) {
+            val retriever = MediaMetadataRetriever()
+            var dMs = 0L
+            var br = 0
+            var w = 0
+            var h = 0
+            var rot = 0
+            var fps = 30
+            try {
+                retriever.setDataSource(context, uri)
+                dMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                br = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+                w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                    ?.toFloatOrNull()?.roundToInt() ?: 30
+            } catch (_: Exception) {
+            } finally {
+                runCatching { retriever.release() }
+            }
+            val orientedH = if (rot == 90 || rot == 270) w else h
+            if (orientedH > maxOrientedH) maxOrientedH = orientedH
+            if (fps > maxFps) maxFps = fps
+            totalDurationMs += dMs.coerceAtLeast(0L)
+            val fBytes = StorageHelper.readFileSizeBytes(context, uri)
+            totalFileBytes += fBytes.coerceAtLeast(0L)
+            val clipSec = max(1.0, dMs / 1000.0)
+            val clipBr = if (br > 0) br.toDouble() else if (fBytes > 0L) (fBytes * 8.0) / clipSec else 4_000_000.0
+            weightedBitrateNum += clipBr * clipSec
+            weightedDurationSec += clipSec
+        }
+        val avgBitrate = if (weightedDurationSec > 0.0) {
+            (weightedBitrateNum / weightedDurationSec).coerceIn(MIN_VIDEO_BITRATE_BPS.toDouble(), MAX_VIDEO_BITRATE_BPS.toDouble()).toLong()
+        } else 4_000_000L
+
+        return buildPlan(
+            context = context,
+            durationMs = totalDurationMs,
+            fileBytes = totalFileBytes,
+            rawSrcBitrate = avgBitrate,
+            orientedH = maxOrientedH,
+            srcFps = if (maxFps > 0) maxFps else 30
+        )
     }
 
     fun resolveForVideo(context: Context, uri: Uri): ResolvedCompressionPlan {
         val retriever = MediaMetadataRetriever()
         var durationMs = 0L
-        var srcBitrate = 0
+        var srcBitrate = 0L
         var srcW = 0
         var srcH = 0
         var rot = 0
@@ -79,7 +139,7 @@ data class CompressionConfig(
         try {
             retriever.setDataSource(context, uri)
             durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            srcBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+            srcBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
             srcW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             srcH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
@@ -87,44 +147,59 @@ data class CompressionConfig(
                 ?.toFloatOrNull()?.roundToInt() ?: 30
         } catch (_: Exception) {
         } finally {
-            retriever.release()
+            runCatching { retriever.release() }
         }
 
         val orientedH = if (rot == 90 || rot == 270) srcW else srcH
         val fileBytes = StorageHelper.readFileSizeBytes(context, uri)
-        val durationSec = max(1.0, durationMs / 1000.0)
-        if (srcBitrate <= 0 && fileBytes > 0L) {
-            srcBitrate = ((fileBytes * 8.0) / durationSec).toInt()
+        return buildPlan(context, durationMs, fileBytes, srcBitrate, orientedH, if (srcFps > 0) srcFps else 30)
+    }
+
+    private fun buildPlan(
+        context: Context,
+        durationMs: Long,
+        fileBytes: Long,
+        rawSrcBitrate: Long,
+        orientedH: Int,
+        srcFps: Int
+    ): ResolvedCompressionPlan {
+        val durationSec = if (durationMs > 0L) max(1.0, durationMs / 1000.0) else 0.0
+        var srcBitrate = rawSrcBitrate
+        if (srcBitrate <= 0L && fileBytes > 0L && durationSec > 0.0) {
+            srcBitrate = ((fileBytes * 8.0) / durationSec)
+                .coerceIn(MIN_VIDEO_BITRATE_BPS.toDouble(), MAX_VIDEO_BITRATE_BPS.toDouble()).toLong()
         }
-        if (srcBitrate <= 0) {
-            srcBitrate = 4_000_000
+        if (srcBitrate <= 0L) {
+            srcBitrate = 4_000_000L
         }
 
         val audioBps = if (removeAudio) 0 else audioBitrateKbps.coerceIn(32, 320) * 1000
         val codecFactor = when (codec) {
-            VideoCodecOption.H264 -> 1.0f
-            VideoCodecOption.H265 -> 0.72f
-            VideoCodecOption.AV1 -> 0.60f
+            VideoCodecOption.H264 -> 1.0
+            VideoCodecOption.H265 -> 0.72
+            VideoCodecOption.AV1 -> 0.60
         }
 
-        var desiredVideoBps: Int
+        var desiredVideoBps: Long
         var warning: String? = null
-        val minSafeVideoBps = 180_000
-
-        val srcVideoBps = max(minSafeVideoBps, srcBitrate - audioBps)
-        if (preset == CompressionPreset.TARGET_SIZE) {
-            val targetBytes = (targetSizeMb.coerceAtLeast(0.5f) * 1024f * 1024f * 0.94f).toLong()
-            val totalBps = ((targetBytes * 8.0) / durationSec).toInt()
+        val srcVideoBps = max(MIN_VIDEO_BITRATE_BPS, srcBitrate - audioBps)
+        if (preset == CompressionPreset.TARGET_SIZE && durationSec > 0.0) {
+            val safeTargetMb = if (targetSizeMb.isFinite()) targetSizeMb.coerceIn(0.5f, 500f) else 10f
+            val targetBytes = (safeTargetMb.toDouble() * 1024.0 * 1024.0 * 0.94)
+            val totalBps = ((targetBytes * 8.0) / durationSec)
+                .coerceIn(0.0, MAX_VIDEO_BITRATE_BPS.toDouble()).toLong()
             desiredVideoBps = min(totalBps - audioBps, srcVideoBps)
-            if (desiredVideoBps < minSafeVideoBps) {
-                desiredVideoBps = minSafeVideoBps
+            if (desiredVideoBps < MIN_VIDEO_BITRATE_BPS) {
+                desiredVideoBps = MIN_VIDEO_BITRATE_BPS
                 warning = context.getString(R.string.compress_target_too_small_warn)
             }
         } else {
-            desiredVideoBps = (max(400_000, srcVideoBps) * effectiveScale() * codecFactor).toInt().coerceAtLeast(minSafeVideoBps)
+            val base = max(400_000L, srcVideoBps).toDouble()
+            desiredVideoBps = (base * effectiveScale() * codecFactor)
+                .coerceIn(MIN_VIDEO_BITRATE_BPS.toDouble(), MAX_VIDEO_BITRATE_BPS.toDouble()).toLong()
         }
+        desiredVideoBps = desiredVideoBps.coerceIn(MIN_VIDEO_BITRATE_BPS, MAX_VIDEO_BITRATE_BPS)
 
-        // Resolution & FPS: respect user-locked values; auto-adjust only unlocked dimensions
         val keepOriginalRes = maxHeight == RESOLUTION_KEEP_ORIGINAL
         var finalHeight: Int? = if (maxHeight > 0 && (orientedH <= 0 || maxHeight < orientedH)) maxHeight else null
         var finalFps: Int? = if (targetFps > 0 && targetFps < srcFps) targetFps else null
@@ -132,9 +207,9 @@ data class CompressionConfig(
         if (autoAdjust) {
             if (!keepOriginalRes && finalHeight == null && orientedH > 0) {
                 val suggestedHeight = when {
-                    desiredVideoBps < 450_000 -> 360
-                    desiredVideoBps < 900_000 -> 480
-                    desiredVideoBps < 2_200_000 -> 720
+                    desiredVideoBps < 450_000L -> 360
+                    desiredVideoBps < 900_000L -> 480
+                    desiredVideoBps < 2_200_000L -> 720
                     preset == CompressionPreset.LOW -> min(orientedH, 480)
                     preset == CompressionPreset.MEDIUM -> min(orientedH, 720)
                     preset == CompressionPreset.HIGH -> min(orientedH, 1080)
@@ -144,9 +219,9 @@ data class CompressionConfig(
                     finalHeight = suggestedHeight
                 }
             }
-            if (finalFps == null && srcFps > 30 && desiredVideoBps < 2_500_000) {
+            if (finalFps == null && srcFps > 30 && desiredVideoBps < 2_500_000L) {
                 finalFps = 30
-            } else if (finalFps == null && srcFps > 24 && desiredVideoBps < 550_000) {
+            } else if (finalFps == null && srcFps > 24 && desiredVideoBps < 550_000L) {
                 finalFps = 24
             }
         } else if (!keepOriginalRes && finalHeight == null && preset != CompressionPreset.TARGET_SIZE && orientedH > 0) {
@@ -157,16 +232,18 @@ data class CompressionConfig(
         }
 
         val supportedCodec = if (CompressionPrefs.isCodecSupported(codec)) codec else VideoCodecOption.H264
-        val estimatedBytes = (((desiredVideoBps.toLong() + audioBps.toLong()) * durationSec) / 8.0).toLong()
+        val estSec = if (durationSec > 0.0) durationSec else 1.0
+        val estimatedBytes = (((desiredVideoBps + audioBps.toLong()) * estSec) / 8.0).toLong()
 
         return ResolvedCompressionPlan(
-            videoBitrateBps = desiredVideoBps,
+            videoBitrateBps = desiredVideoBps.toInt(),
             targetHeight = finalHeight,
             targetFps = finalFps,
             mimeType = supportedCodec.mimeType,
             removeAudio = removeAudio,
             estimatedBytes = estimatedBytes,
-            warningMessage = warning
+            warningMessage = warning,
+            audioBitrateBps = audioBps
         )
     }
 }
@@ -280,6 +357,9 @@ object CompressionPrefs {
     fun availableCodecs(): List<VideoCodecOption> = VideoCodecOption.entries.filter { isCodecSupported(it) }
 
     fun sliderProgressToMb(progress: Int, maxProgress: Int = 100, minMb: Float = 1f, maxMb: Float = 200f): Float {
+        if (maxProgress <= 0 || !minMb.isFinite() || !maxMb.isFinite() || minMb <= 0f || maxMb <= minMb) {
+            return if (minMb.isFinite() && minMb > 0f) minMb else 1f
+        }
         val frac = (progress.toFloat() / maxProgress.toFloat()).coerceIn(0f, 1f)
         val logMin = ln(minMb.toDouble())
         val logMax = ln(maxMb.toDouble())
@@ -287,7 +367,11 @@ object CompressionPrefs {
     }
 
     fun mbToSliderProgress(mb: Float, maxProgress: Int = 100, minMb: Float = 1f, maxMb: Float = 200f): Int {
-        val clamped = mb.coerceIn(minMb, maxMb)
+        if (maxProgress <= 0 || !minMb.isFinite() || !maxMb.isFinite() || minMb <= 0f || maxMb <= minMb) {
+            return 0
+        }
+        val safeMb = if (mb.isFinite()) mb else minMb
+        val clamped = safeMb.coerceIn(minMb, maxMb)
         val logMin = ln(minMb.toDouble())
         val logMax = ln(maxMb.toDouble())
         val frac = ((ln(clamped.toDouble()) - logMin) / (logMax - logMin)).coerceIn(0.0, 1.0)

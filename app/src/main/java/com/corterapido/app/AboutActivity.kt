@@ -49,7 +49,7 @@ class AboutActivity : AppCompatActivity() {
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerBg) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(
                 12.dp() + bars.left,
                 12.dp() + bars.top,
@@ -461,49 +461,67 @@ class AboutActivity : AppCompatActivity() {
         setContentView(outerBg)
     }
 
+    private var isCheckingUpdates = false
+    private var activeUpdateDialog: AlertDialog? = null
+
+    override fun onDestroy() {
+        activeUpdateDialog?.dismiss()
+        activeUpdateDialog = null
+        super.onDestroy()
+    }
+
     private fun checkUpdatesNow() {
+        if (isCheckingUpdates) return
+        isCheckingUpdates = true
         Toast.makeText(this, getString(R.string.update_checking), Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
-            val result = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)
-            if (isFinishing || isDestroyed) return@launch
-            when (result) {
-                is UpdateCheckResult.UpdateAvailable -> {
-                    val actionLabelRes = if (result.apkUrl != null) {
-                        R.string.update_install_now
-                    } else {
-                        R.string.update_download
-                    }
-                    AlertDialog.Builder(this@AboutActivity)
-                        .setTitle(getString(R.string.update_available_title, result.latestVersion))
-                        .setMessage(getString(R.string.update_available_message, result.latestVersion))
-                        .setPositiveButton(actionLabelRes) { _, _ ->
-                            lifecycleScope.launch {
-                                UpdateChecker.downloadAndInstallUpdate(
-                                    context = this@AboutActivity,
-                                    apkUrl = result.apkUrl,
-                                    releaseUrl = result.releaseUrl
-                                ) { msg ->
-                                    Toast.makeText(this@AboutActivity, msg, Toast.LENGTH_LONG).show()
+            try {
+                val result = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)
+                if (isFinishing || isDestroyed) return@launch
+                when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        val actionLabelRes = if (result.apkUrl != null) {
+                            R.string.update_install_now
+                        } else {
+                            R.string.update_download
+                        }
+                        activeUpdateDialog?.dismiss()
+                        activeUpdateDialog = AlertDialog.Builder(this@AboutActivity)
+                            .setTitle(getString(R.string.update_available_title, result.latestVersion))
+                            .setMessage(getString(R.string.update_available_message, result.latestVersion))
+                            .setPositiveButton(actionLabelRes) { _, _ ->
+                                lifecycleScope.launch {
+                                    UpdateChecker.downloadAndInstallUpdate(
+                                        context = this@AboutActivity,
+                                        apkUrl = result.apkUrl,
+                                        releaseUrl = result.releaseUrl
+                                    ) { msg ->
+                                        if (!isFinishing && !isDestroyed) {
+                                            Toast.makeText(this@AboutActivity, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        .setNegativeButton(R.string.update_later, null)
-                        .show()
+                            .setNegativeButton(R.string.update_later, null)
+                            .show()
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        Toast.makeText(
+                            this@AboutActivity,
+                            getString(R.string.update_up_to_date, result.currentVersion),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    is UpdateCheckResult.Error -> {
+                        Toast.makeText(
+                            this@AboutActivity,
+                            getString(R.string.update_error, result.message),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
-                is UpdateCheckResult.UpToDate -> {
-                    Toast.makeText(
-                        this@AboutActivity,
-                        getString(R.string.update_up_to_date, result.currentVersion),
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                is UpdateCheckResult.Error -> {
-                    Toast.makeText(
-                        this@AboutActivity,
-                        getString(R.string.update_error, result.message),
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+            } finally {
+                isCheckingUpdates = false
             }
         }
     }

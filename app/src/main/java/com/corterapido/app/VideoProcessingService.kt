@@ -103,13 +103,29 @@ class VideoProcessingService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wakeLockLock = Any()
+    @Volatile
     private var cpuWakeLock: PowerManager.WakeLock? = null
+    private val activeJobToken = java.util.concurrent.atomic.AtomicInteger(0)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        activeJobToken.incrementAndGet()
+        serviceScope.coroutineContext[kotlinx.coroutines.Job]?.let { job ->
+            job.children.forEach { it.cancel() }
+        }
+        isRunning = false
+        releaseCpuWakeLock()
+        notifyListeners(getString(R.string.status_failed, "tempo limite"), true, null)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf(startId)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
@@ -120,59 +136,100 @@ class VideoProcessingService : Service() {
         ensureChannel()
         val initialNotif = buildNotification(getString(R.string.notif_processing_title), 0)
         val fgStarted = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 startForeground(NOTIF_ID, initialNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
             } else {
                 startForeground(NOTIF_ID, initialNotif)
             }
         }.isSuccess
         if (!fgStarted) {
-            stopSelf()
+            notifyListeners(getString(R.string.status_failed, "FGS"), true, null)
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
         acquireCpuWakeLock()
         isRunning = true
+        val token = activeJobToken.incrementAndGet()
         lastSavedUri = null
         lastSavedLocalPath = null
         lastSourceUris = emptyList()
         lastShouldOfferDeleteOriginal = false
 
         serviceScope.launch {
+            var emittedFinished = false
             try {
                 when (intent.action) {
-                    ACTION_TRIM -> runSingleVideo(
-                        intent = intent,
-                        prefix = "corte",
-                        startMsgRes = R.string.status_trimming,
-                        progressMsgRes = R.string.status_trim_progress,
-                        doneMsgRes = R.string.status_trim_done
+                    ACTION_TRIM -> {
+                        runSingleVideo(
+                            intent = intent,
+                            prefix = "corte",
+                            startMsgRes = R.string.status_trimming,
+                            progressMsgRes = R.string.status_trim_progress,
+                            doneMsgRes = R.string.status_trim_done
+                        )
+                        emittedFinished = true
+                    }
+                    ACTION_CROP -> {
+                        runSingleVideo(
+                            intent = intent,
+                            prefix = "crop",
+                            startMsgRes = R.string.status_cropping,
+                            progressMsgRes = R.string.status_crop_progress,
+                            doneMsgRes = R.string.status_crop_done
+                        )
+                        emittedFinished = true
+                    }
+                    ACTION_SILENCE -> {
+                        runSingleVideo(
+                            intent = intent,
+                            prefix = "sem_silencio",
+                            startMsgRes = R.string.status_analyzing_audio,
+                            progressMsgRes = R.string.status_silence_progress,
+                            doneMsgRes = R.string.status_silence_done,
+                            forceSilence = true
+                        )
+                        emittedFinished = true
+                    }
+                    ACTION_COMPRESS -> {
+                        runCompressBatch(intent)
+                        emittedFinished = true
+                    }
+                    ACTION_MERGE -> {
+                        runMerge(intent)
+                        emittedFinished = true
+                    }
+                    ACTION_SPLIT -> {
+                        runSplit(intent)
+                        emittedFinished = true
+                    }
+                    ACTION_REMOVE_SEGMENTS -> {
+                        runRemoveSegments(intent)
+                        emittedFinished = true
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                if (!emittedFinished && activeJobToken.get() == token) {
+                    notifyListeners(getString(R.string.status_failed, "cancelado"), true, null)
+                }
+                throw ce
+            } catch (t: Throwable) {
+                if (activeJobToken.get() == token) {
+                    notifyListeners(
+                        getString(R.string.status_failed, t.localizedMessage ?: t.toString()),
+                        true,
+                        null
                     )
-                    ACTION_CROP -> runSingleVideo(
-                        intent = intent,
-                        prefix = "crop",
-                        startMsgRes = R.string.status_cropping,
-                        progressMsgRes = R.string.status_crop_progress,
-                        doneMsgRes = R.string.status_crop_done
-                    )
-                    ACTION_SILENCE -> runSingleVideo(
-                        intent = intent,
-                        prefix = "sem_silencio",
-                        startMsgRes = R.string.status_analyzing_audio,
-                        progressMsgRes = R.string.status_silence_progress,
-                        doneMsgRes = R.string.status_silence_done,
-                        forceSilence = true
-                    )
-                    ACTION_COMPRESS -> runCompressBatch(intent)
-                    ACTION_MERGE -> runMerge(intent)
-                    ACTION_SPLIT -> runSplit(intent)
-                    ACTION_REMOVE_SEGMENTS -> runRemoveSegments(intent)
                 }
             } finally {
-                isRunning = false
-                releaseCpuWakeLock()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                mainHandler.post {
+                    if (activeJobToken.get() == token) {
+                        isRunning = false
+                        releaseCpuWakeLock()
+                        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                        stopSelf(startId)
+                    }
+                }
             }
         }
 
@@ -563,20 +620,27 @@ class VideoProcessingService : Service() {
         val finalResult = result.fold(
             onSuccess = { paths ->
                 if (hasCustomFolder) {
+                    var failedErr: Throwable? = null
                     paths.forEach { p ->
                         val f = File(p)
-                        StorageHelper.finalizeFile(this, f, f.name)
+                        val fin = StorageHelper.finalizeFile(this, f, f.name)
+                        if (fin.isFailure && failedErr == null) {
+                            failedErr = fin.exceptionOrNull()
+                        }
                     }
-                    workDir.deleteRecursively()
+                    if (failedErr != null) {
+                        Result.failure(failedErr!!)
+                    } else {
+                        runCatching { workDir.deleteRecursively() }
+                        Result.success(paths.size)
+                    }
+                } else {
+                    Result.success(paths.size)
                 }
-                Result.success(paths.size)
             },
             onFailure = { err ->
                 if (hasCustomFolder) {
-                    try {
-                        workDir.deleteRecursively()
-                    } catch (_: Exception) {
-                    }
+                    runCatching { workDir.deleteRecursively() }
                 }
                 Result.failure(err)
             }
@@ -648,22 +712,27 @@ class VideoProcessingService : Service() {
     }
 
     private fun acquireCpuWakeLock() {
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CorteRapido:ProcessingWakeLock").apply {
-                setReferenceCounted(false)
-                acquire(60 * 60 * 1000L)
+        synchronized(wakeLockLock) {
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (cpuWakeLock?.isHeld == true) return
+                cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CorteRapido:ProcessingWakeLock").apply {
+                    setReferenceCounted(false)
+                    acquire(60 * 60 * 1000L)
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
     }
 
     private fun releaseCpuWakeLock() {
-        try {
-            cpuWakeLock?.let { if (it.isHeld) it.release() }
-        } catch (_: Exception) {
-        } finally {
-            cpuWakeLock = null
+        synchronized(wakeLockLock) {
+            try {
+                cpuWakeLock?.let { if (it.isHeld) it.release() }
+            } catch (_: Exception) {
+            } finally {
+                cpuWakeLock = null
+            }
         }
     }
 

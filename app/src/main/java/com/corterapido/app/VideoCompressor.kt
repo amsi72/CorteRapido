@@ -2,8 +2,6 @@ package com.corterapido.app
 
 import android.content.Context
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
@@ -12,21 +10,17 @@ import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
-import androidx.media3.transformer.Composition
+import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.DefaultAssetLoaderFactory
 import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicReference
 
 class VideoCompressor(private val context: Context) {
 
@@ -67,17 +61,23 @@ class VideoCompressor(private val context: Context) {
                 .setAssetLoaderFactory(assetLoaderFactory)
                 .addListener(listener)
             if (plan != null) {
-                val encoderFactory = DefaultEncoderFactory.Builder(context)
+                val encoderBuilder = DefaultEncoderFactory.Builder(context)
                     .setRequestedVideoEncoderSettings(
                         VideoEncoderSettings.Builder()
                             .setBitrate(plan.videoBitrateBps)
                             .build()
                     )
                     .setEnableFallback(true)
-                    .build()
+                if (!plan.removeAudio && plan.audioBitrateBps > 0) {
+                    encoderBuilder.setRequestedAudioEncoderSettings(
+                        AudioEncoderSettings.Builder()
+                            .setBitrate(plan.audioBitrateBps)
+                            .build()
+                    )
+                }
                 builder
                     .setVideoMimeType(plan.mimeType)
-                    .setEncoderFactory(encoderFactory)
+                    .setEncoderFactory(encoderBuilder.build())
                 if (!plan.removeAudio) {
                     builder.setAudioMimeType(MimeTypes.AUDIO_AAC)
                 }
@@ -107,67 +107,27 @@ class VideoCompressor(private val context: Context) {
             }
             val editedItem = editedBuilder.build()
 
-            val latch = CountDownLatch(1)
-            val errorRef = AtomicReference<Throwable?>(null)
-            val mainHandler = Handler(Looper.getMainLooper())
-            val transformerRef = AtomicReference<Transformer?>(null)
-
-            val listener = object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    onProgress(100)
-                    latch.countDown()
-                }
-
-                override fun onError(
-                    composition: Composition,
-                    exportResult: ExportResult,
-                    exportException: ExportException
-                ) {
-                    errorRef.set(exportException)
-                    latch.countDown()
-                }
+            val result = TransformerRunner.run(
+                context = context,
+                plan = plan,
+                outputPath = outputPath,
+                onProgress = onProgress
+            ) { transformer ->
+                transformer.start(editedItem, outputPath)
             }
-
-            mainHandler.post {
-                try {
-                    val transformer = buildTransformer(context, plan, listener)
-                    transformerRef.set(transformer)
-                    transformer.start(editedItem, outputPath)
-                } catch (t: Throwable) {
-                    errorRef.set(t)
-                    latch.countDown()
-                }
-            }
-
-            val progressHolder = ProgressHolder()
-            try {
-                while (latch.count > 0) {
-                    mainHandler.post {
-                        val transformer = transformerRef.get() ?: return@post
-                        val state = transformer.getProgress(progressHolder)
-                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            onProgress(progressHolder.progress)
-                        }
-                    }
-                    Thread.sleep(100)
-                }
-            } catch (ie: InterruptedException) {
-                mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
-                Thread.currentThread().interrupt()
-                return@withContext Result.failure(ie)
-            }
-
-            val error = errorRef.get()
-            if (error != null) {
-                Result.failure(
-                    IllegalStateException(
-                        context.getString(R.string.compress_hardware_error, error.localizedMessage ?: "codec"),
-                        error
+            result.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { error ->
+                    Result.failure(
+                        IllegalStateException(
+                            context.getString(R.string.compress_hardware_error, error.localizedMessage ?: "codec"),
+                            error
+                        )
                     )
-                )
-            } else {
-                Result.success(outputPath)
-            }
+                }
+            )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }

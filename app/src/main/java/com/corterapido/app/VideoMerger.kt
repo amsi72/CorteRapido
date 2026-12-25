@@ -2,8 +2,6 @@ package com.corterapido.app
 
 import android.content.Context
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -11,14 +9,9 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.ProgressHolder
-import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicReference
 
 class VideoMerger(private val context: Context) {
 
@@ -36,9 +29,10 @@ class VideoMerger(private val context: Context) {
         try {
             val silenceRemover = SilenceRemover(context)
             val hasTimeFilter = rangeStartMs > 0L || (rangeEndMs != null && rangeEndMs > 0L)
-            val firstUri = inputUris.firstOrNull()
-                ?: return@withContext Result.failure(IllegalArgumentException("Selecione pelo menos um vídeo."))
-            val plan = compressionConfig?.resolveForVideo(context, firstUri)
+            if (inputUris.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("Selecione pelo menos um vídeo."))
+            }
+            val plan = compressionConfig?.resolveForVideos(context, inputUris)
             val items = mutableListOf<EditedMediaItem>()
 
             for (uri in inputUris) {
@@ -58,7 +52,7 @@ class VideoMerger(private val context: Context) {
                     } else {
                         listOf(safeStart to safeEnd)
                     }
-                } else if (removeSilence && durationMs <= 0L) {
+                } else if ((removeSilence || hasTimeFilter) && durationMs <= 0L) {
                     return@withContext Result.failure(IllegalStateException("Não foi possível ler a duração de um dos vídeos."))
                 } else {
                     listOf(0L to 0L)
@@ -91,62 +85,16 @@ class VideoMerger(private val context: Context) {
             val sequence = EditedMediaItemSequence.Builder(items).build()
             val composition = Composition.Builder(sequence).build()
 
-            val latch = CountDownLatch(1)
-            val errorRef = AtomicReference<Throwable?>(null)
-            val mainHandler = Handler(Looper.getMainLooper())
-            val transformerRef = AtomicReference<Transformer?>(null)
-
-            val listener = object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    onProgress(100)
-                    latch.countDown()
-                }
-
-                override fun onError(
-                    composition: Composition,
-                    exportResult: ExportResult,
-                    exportException: ExportException
-                ) {
-                    errorRef.set(exportException)
-                    latch.countDown()
-                }
+            TransformerRunner.run(
+                context = context,
+                plan = plan,
+                outputPath = outputPath,
+                onProgress = onProgress
+            ) { transformer ->
+                transformer.start(composition, outputPath)
             }
-
-            mainHandler.post {
-                try {
-                    val transformer = VideoCompressor.buildTransformer(context, plan, listener)
-                    transformerRef.set(transformer)
-                    transformer.start(composition, outputPath)
-                } catch (t: Throwable) {
-                    errorRef.set(t)
-                    latch.countDown()
-                }
-            }
-
-            val progressHolder = ProgressHolder()
-            try {
-                while (latch.count > 0) {
-                    mainHandler.post {
-                        val transformer = transformerRef.get() ?: return@post
-                        val state = transformer.getProgress(progressHolder)
-                        if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            onProgress(progressHolder.progress)
-                        }
-                    }
-                    Thread.sleep(100)
-                }
-            } catch (ie: InterruptedException) {
-                mainHandler.post { runCatching { transformerRef.get()?.cancel() } }
-                Thread.currentThread().interrupt()
-                return@withContext Result.failure(ie)
-            }
-
-            val error = errorRef.get()
-            if (error != null) {
-                Result.failure(error)
-            } else {
-                Result.success(outputPath)
-            }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }

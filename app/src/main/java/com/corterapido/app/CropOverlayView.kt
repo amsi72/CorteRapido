@@ -60,13 +60,15 @@ class CropOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+
     fun applyPresetRatio(targetRatio: Float?, contentRatio: Float? = null) {
-        if (targetRatio == null) {
+        if (targetRatio == null || !targetRatio.isFinite() || targetRatio <= 0f) {
             setRectPercent(0f, 0f, 100f, 100f)
             return
         }
         val viewRatio = when {
-            contentRatio != null && contentRatio > 0.05f -> contentRatio
+            contentRatio != null && contentRatio.isFinite() && contentRatio > 0.05f -> contentRatio
             width > 0 && height > 0 -> width.toFloat() / height.toFloat()
             else -> {
                 setRectPercent(0f, 0f, 100f, 100f)
@@ -135,18 +137,25 @@ class CropOverlayView(context: Context) : View(context) {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                lastTouchX = event.x
-                lastTouchY = event.y
-                activeHandle = when {
-                    abs(event.x - l) <= slop && abs(event.y - t) <= slop -> DragHandle.TOP_LEFT
-                    abs(event.x - r) <= slop && abs(event.y - t) <= slop -> DragHandle.TOP_RIGHT
-                    abs(event.x - l) <= slop && abs(event.y - b) <= slop -> DragHandle.BOTTOM_LEFT
-                    abs(event.x - r) <= slop && abs(event.y - b) <= slop -> DragHandle.BOTTOM_RIGHT
-                    abs(event.x - l) <= slop && event.y in t..b -> DragHandle.LEFT
-                    abs(event.x - r) <= slop && event.y in t..b -> DragHandle.RIGHT
-                    abs(event.y - t) <= slop && event.x in l..r -> DragHandle.TOP
-                    abs(event.y - b) <= slop && event.x in l..r -> DragHandle.BOTTOM
-                    event.x in l..r && event.y in t..b -> DragHandle.MOVE
+                activePointerId = event.getPointerId(0)
+                val x = event.x
+                val y = event.y
+                lastTouchX = x
+                lastTouchY = y
+                val corners = listOf(
+                    DragHandle.TOP_LEFT to Pair(abs(x - l), abs(y - t)),
+                    DragHandle.TOP_RIGHT to Pair(abs(x - r), abs(y - t)),
+                    DragHandle.BOTTOM_LEFT to Pair(abs(x - l), abs(y - b)),
+                    DragHandle.BOTTOM_RIGHT to Pair(abs(x - r), abs(y - b))
+                ).filter { (_, d) -> d.first <= slop && d.second <= slop }
+                activeHandle = if (corners.isNotEmpty()) {
+                    corners.minByOrNull { (_, d) -> d.first * d.first + d.second * d.second }!!.first
+                } else when {
+                    abs(x - l) <= slop && y in t..b -> DragHandle.LEFT
+                    abs(x - r) <= slop && y in t..b -> DragHandle.RIGHT
+                    abs(y - t) <= slop && x in l..r -> DragHandle.TOP
+                    abs(y - b) <= slop && x in l..r -> DragHandle.BOTTOM
+                    x in l..r && y in t..b -> DragHandle.MOVE
                     else -> DragHandle.NONE
                 }
                 if (activeHandle != DragHandle.NONE) {
@@ -156,10 +165,14 @@ class CropOverlayView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_MOVE -> {
                 if (activeHandle == DragHandle.NONE) return false
-                val dx = (event.x - lastTouchX) / width
-                val dy = (event.y - lastTouchY) / height
-                lastTouchX = event.x
-                lastTouchY = event.y
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                val curX = event.getX(idx)
+                val curY = event.getY(idx)
+                val dx = (curX - lastTouchX) / width
+                val dy = (curY - lastTouchY) / height
+                lastTouchX = curX
+                lastTouchY = curY
 
                 when (activeHandle) {
                     DragHandle.TOP_LEFT -> {
@@ -203,8 +216,23 @@ class CropOverlayView(context: Context) : View(context) {
                 )
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val pointerIndex = event.actionIndex
+                if (event.getPointerId(pointerIndex) == activePointerId) {
+                    val newIndex = if (pointerIndex == 0) 1 else 0
+                    if (newIndex < event.pointerCount) {
+                        activePointerId = event.getPointerId(newIndex)
+                        lastTouchX = event.getX(newIndex)
+                        lastTouchY = event.getY(newIndex)
+                    } else {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                }
+                return true
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 activeHandle = DragHandle.NONE
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
                 return true
             }

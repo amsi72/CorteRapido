@@ -330,10 +330,12 @@ class FloatingWindowService : Service() {
             private var initialY = 0
             private var touchX = 0f
             private var touchY = 0f
+            private var activePointerId = MotionEvent.INVALID_POINTER_ID
 
             override fun onTouch(v: View?, event: MotionEvent): Boolean {
-                when (event.action) {
+                when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        activePointerId = event.getPointerId(0)
                         initialX = params.x
                         initialY = params.y
                         touchX = event.rawX
@@ -341,12 +343,20 @@ class FloatingWindowService : Service() {
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        params.x = initialX + (event.rawX - touchX).toInt()
-                        params.y = initialY + (event.rawY - touchY).toInt()
+                        if (activePointerId == MotionEvent.INVALID_POINTER_ID) return false
+                        val dm = resources.displayMetrics
+                        val maxX = (dm.widthPixels - root.width).coerceAtLeast(0)
+                        val maxY = (dm.heightPixels - root.height).coerceAtLeast(0)
+                        params.x = (initialX + (event.rawX - touchX).toInt()).coerceIn(0, maxX)
+                        params.y = (initialY + (event.rawY - touchY).toInt()).coerceIn(0, maxY)
                         try {
                             windowManager.updateViewLayout(root, params)
                         } catch (_: Exception) {
                         }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
                         return true
                     }
                 }

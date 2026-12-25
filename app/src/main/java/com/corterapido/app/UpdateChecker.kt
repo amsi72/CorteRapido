@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -120,149 +121,182 @@ object UpdateChecker {
         }
     }
 
+    private val downloadMutex = kotlinx.coroutines.sync.Mutex()
+
     suspend fun downloadAndInstallUpdate(
         context: Context,
         apkUrl: String?,
         releaseUrl: String,
         onStatus: (String) -> Unit
     ) {
+        val appContext = context.applicationContext
         val safeReleaseUrl = if (isTrustedGitHubUrl(releaseUrl)) releaseUrl else RELEASES_PAGE
         val validatedApkUrl = apkUrl?.takeIf { it.isNotBlank() && isTrustedGitHubUrl(it) }
         if (validatedApkUrl == null) {
             withContext(Dispatchers.Main) {
-                openBrowserFallback(context, safeReleaseUrl)
+                openBrowserFallback(appContext, safeReleaseUrl)
             }
             return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appContext.packageManager.canRequestPackageInstalls()) {
             withContext(Dispatchers.Main) {
-                onStatus(context.getString(R.string.update_install_permission_hint))
+                onStatus(appContext.getString(R.string.update_install_permission_hint))
                 try {
                     val permIntent = Intent(
                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${context.packageName}")
+                        Uri.parse("package:${appContext.packageName}")
                     ).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    context.startActivity(permIntent)
+                    appContext.startActivity(permIntent)
                 } catch (_: Exception) {
-                    openBrowserFallback(context, safeReleaseUrl)
+                    openBrowserFallback(appContext, safeReleaseUrl)
                 }
             }
             return
         }
 
-        withContext(Dispatchers.Main) {
-            onStatus(context.getString(R.string.update_downloading))
-        }
+        if (!downloadMutex.tryLock()) return
+        try {
+            withContext(Dispatchers.Main) {
+                onStatus(appContext.getString(R.string.update_downloading))
+            }
 
-        val apkFile = withContext(Dispatchers.IO) {
-            var activeConn: HttpURLConnection? = null
-            var targetFile: File? = null
-            try {
-                var currentUrl: String = validatedApkUrl
-                var redirects = 0
-                while (redirects < MAX_REDIRECTS) {
-                    if (!isHttpsUrl(currentUrl)) return@withContext null
-                    val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        instanceFollowRedirects = false
-                        connectTimeout = 15_000
-                        readTimeout = 30_000
-                        setRequestProperty("Accept", "application/octet-stream")
-                        setRequestProperty("User-Agent", "CorteRapido-Android")
-                    }
-                    val code = conn.responseCode
-                    if (code in 300..399) {
-                        val location = conn.getHeaderField("Location")
-                        conn.disconnect()
-                        if (location.isNullOrBlank()) return@withContext null
-                        val resolved = URL(URL(currentUrl), location).toString()
-                        if (!isHttpsUrl(resolved)) return@withContext null
-                        currentUrl = resolved
-                        redirects++
-                    } else {
-                        activeConn = conn
-                        break
-                    }
-                }
-
-                val conn = activeConn ?: return@withContext null
-                if (conn.responseCode !in 200..299) {
-                    return@withContext null
-                }
-                if (conn.contentLengthLong > MAX_APK_SIZE_BYTES) {
-                    return@withContext null
-                }
-
-                val updatesDir = File(context.cacheDir, "updates")
-                if (!updatesDir.exists()) updatesDir.mkdirs()
-                updatesDir.listFiles()?.forEach { old ->
-                    if (old.name.endsWith(".apk", ignoreCase = true)) runCatching { old.delete() }
-                }
-
-                val outFile = File(updatesDir, "corte-rapido-update.apk")
-                targetFile = outFile
-
-                var totalRead = 0L
-                conn.inputStream.use { input ->
-                    outFile.outputStream().use { output ->
-                        val buffer = ByteArray(16_384)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            totalRead += read
-                            if (totalRead > MAX_APK_SIZE_BYTES) {
-                                throw IllegalStateException("APK excede limite permitido")
-                            }
-                            output.write(buffer, 0, read)
+            val apkFile = withContext(Dispatchers.IO) {
+                var activeConn: HttpURLConnection? = null
+                var targetFile: File? = null
+                try {
+                    var currentUrl: String = validatedApkUrl
+                    var redirects = 0
+                    while (redirects < MAX_REDIRECTS) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        if (!isTrustedRedirectUrl(currentUrl)) return@withContext null
+                        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            instanceFollowRedirects = false
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            setRequestProperty("Accept", "application/octet-stream")
+                            setRequestProperty("User-Agent", "CorteRapido-Android")
                         }
-                        output.flush()
+                        val code = try {
+                            conn.responseCode
+                        } catch (t: Throwable) {
+                            runCatching { conn.disconnect() }
+                            throw t
+                        }
+                        if (code in 300..399) {
+                            val location = conn.getHeaderField("Location")
+                            runCatching { conn.disconnect() }
+                            if (location.isNullOrBlank()) return@withContext null
+                            val resolved = URL(URL(currentUrl), location).toString()
+                            if (!isTrustedRedirectUrl(resolved)) return@withContext null
+                            currentUrl = resolved
+                            redirects++
+                        } else {
+                            activeConn = conn
+                            break
+                        }
                     }
-                }
 
-                if (!outFile.exists() || outFile.length() <= 0L) {
-                    runCatching { outFile.delete() }
-                    return@withContext null
-                }
+                    val conn = activeConn ?: return@withContext null
+                    if (conn.responseCode !in 200..299) {
+                        return@withContext null
+                    }
+                    if (conn.contentLengthLong > MAX_APK_SIZE_BYTES) {
+                        return@withContext null
+                    }
 
-                if (!validateDownloadedApk(context, outFile)) {
-                    runCatching { outFile.delete() }
-                    return@withContext null
-                }
+                    val updatesDir = File(appContext.cacheDir, "updates")
+                    if (!updatesDir.exists()) updatesDir.mkdirs()
+                    updatesDir.listFiles()?.forEach { old ->
+                        if (old.name.endsWith(".apk", ignoreCase = true)) runCatching { old.delete() }
+                    }
 
-                outFile
-            } catch (_: Exception) {
-                targetFile?.let { runCatching { it.delete() } }
-                null
-            } finally {
-                activeConn?.disconnect()
+                    val outFile = File(updatesDir, "corte-rapido-update.apk")
+                    targetFile = outFile
+
+                    var totalRead = 0L
+                    conn.inputStream.use { input ->
+                        outFile.outputStream().use { output ->
+                            val buffer = ByteArray(16_384)
+                            while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                totalRead += read
+                                if (totalRead > MAX_APK_SIZE_BYTES) {
+                                    throw IllegalStateException("APK excede limite permitido")
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (!outFile.exists() || outFile.length() <= 0L) {
+                        runCatching { outFile.delete() }
+                        return@withContext null
+                    }
+
+                    if (!validateDownloadedApk(appContext, outFile)) {
+                        runCatching { outFile.delete() }
+                        return@withContext null
+                    }
+
+                    outFile
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    targetFile?.let { runCatching { it.delete() } }
+                    throw ce
+                } catch (_: Exception) {
+                    targetFile?.let { runCatching { it.delete() } }
+                    null
+                } finally {
+                    runCatching { activeConn?.disconnect() }
+                }
             }
+
+            withContext(Dispatchers.Main) {
+                if (apkFile == null) {
+                    onStatus(appContext.getString(R.string.update_download_failed))
+                    openBrowserFallback(appContext, safeReleaseUrl)
+                    return@withContext
+                }
+
+                try {
+                    val apkUri = FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        apkFile
+                    )
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    appContext.startActivity(installIntent)
+                } catch (_: Exception) {
+                    onStatus(appContext.getString(R.string.update_download_failed))
+                    openBrowserFallback(appContext, safeReleaseUrl)
+                }
+            }
+        } finally {
+            downloadMutex.unlock()
         }
+    }
 
-        withContext(Dispatchers.Main) {
-            if (apkFile == null) {
-                onStatus(context.getString(R.string.update_download_failed))
-                openBrowserFallback(context, safeReleaseUrl)
-                return@withContext
-            }
-
-            try {
-                val apkUri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    apkFile
-                )
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(apkUri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(installIntent)
-            } catch (_: Exception) {
-                onStatus(context.getString(R.string.update_download_failed))
-                openBrowserFallback(context, safeReleaseUrl)
-            }
+    private fun isTrustedRedirectUrl(url: String): Boolean {
+        if (isTrustedGitHubUrl(url)) return true
+        return try {
+            val parsed = URL(url)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+            val host = parsed.host.lowercase()
+            host == "objects.githubusercontent.com" ||
+                host == "release-assets.githubusercontent.com" ||
+                host == "github-releases.githubusercontent.com" ||
+                host.endsWith(".githubusercontent.com")
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -272,21 +306,22 @@ object UpdateChecker {
             val archiveInfo = loadArchivePackageInfo(pm, apkFile.absolutePath) ?: return false
             if (archiveInfo.packageName != context.packageName) return false
 
-            val installedInfo = loadInstalledPackageInfo(pm, context.packageName)
-            if (installedInfo != null) {
-                val archiveCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
-                val installedCode = PackageInfoCompat.getLongVersionCode(installedInfo)
-                if (archiveCode < installedCode) return false
+            val installedInfo = loadInstalledPackageInfo(pm, context.packageName) ?: return false
+            val archiveCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
+            val installedCode = PackageInfoCompat.getLongVersionCode(installedInfo)
+            if (archiveCode <= installedCode) return false
 
-                val installedDigests = extractSigningSha256Digests(installedInfo)
-                val archiveDigests = extractSigningSha256Digests(archiveInfo)
-                if (installedDigests.isNotEmpty() &&
-                    (archiveDigests.isEmpty() || installedDigests.intersect(archiveDigests).isEmpty())
-                ) {
-                    return false
-                }
+            val installedDigests = extractSigningSha256Digests(installedInfo)
+            val archiveDigests = extractSigningSha256Digests(archiveInfo)
+            if (installedDigests.isEmpty() || archiveDigests.isEmpty()) return false
+
+            val hasMultiple = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                (installedInfo.signingInfo?.hasMultipleSigners() == true || archiveInfo.signingInfo?.hasMultipleSigners() == true)
+            if (hasMultiple) {
+                archiveDigests == installedDigests
+            } else {
+                installedDigests.intersect(archiveDigests).isNotEmpty()
             }
-            true
         } catch (_: Exception) {
             false
         }
@@ -355,6 +390,7 @@ object UpdateChecker {
             val buffer = ByteArray(8_192)
             var total = 0
             while (true) {
+                if (Thread.currentThread().isInterrupted) return null
                 val read = input.read(buffer)
                 if (read == -1) break
                 total += read
@@ -377,8 +413,10 @@ object UpdateChecker {
     }
 
     internal fun isNewerVersion(latest: String, current: String): Boolean {
-        val latestParts = latest.split(".").mapNotNull { it.filter { c -> c.isDigit() }.toIntOrNull() }
-        val currentParts = current.split(".").mapNotNull { it.filter { c -> c.isDigit() }.toIntOrNull() }
+        val latestCore = latest.trim().removePrefix("v").removePrefix("V").substringBefore("-").substringBefore("+")
+        val currentCore = current.trim().removePrefix("v").removePrefix("V").substringBefore("-").substringBefore("+")
+        val latestParts = latestCore.split(".").mapNotNull { it.filter { c -> c.isDigit() }.toIntOrNull() }
+        val currentParts = currentCore.split(".").mapNotNull { it.filter { c -> c.isDigit() }.toIntOrNull() }
         if (latestParts.isEmpty() || currentParts.isEmpty()) return false
         val maxLen = maxOf(latestParts.size, currentParts.size)
         for (i in 0 until maxLen) {

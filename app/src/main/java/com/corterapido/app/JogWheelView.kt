@@ -26,6 +26,7 @@ class JogWheelView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     var onInteractionStart: (() -> Unit)? = null
+    var onInteractionEnd: (() -> Unit)? = null
     var onStepFrame: ((deltaFrames: Int) -> Unit)? = null
 
     private var accentColor: Int = Color.parseColor("#42A5F5")
@@ -240,8 +241,15 @@ class JogWheelView @JvmOverloads constructor(
         isHoldingEdge = false
     }
 
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+
     override fun onDetachedFromWindow() {
+        val wasPressed = isPressedDown
         stopEdgeHold()
+        isPressedDown = false
+        isDragging = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        if (wasPressed) onInteractionEnd?.invoke()
         super.onDetachedFromWindow()
     }
 
@@ -250,14 +258,16 @@ class JogWheelView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                downTouchX = event.x
-                lastTouchX = event.x
+                activePointerId = event.getPointerId(0)
+                val x = event.x
+                downTouchX = x
+                lastTouchX = x
                 dragAccumPx = 0f
                 isDragging = false
                 isPressedDown = true
                 onInteractionStart?.invoke()
 
-                val edgeDir = resolveEdgeZoneDirection(event.x, width.toFloat(), edgeZoneWidthPx())
+                val edgeDir = resolveEdgeZoneDirection(x, width.toFloat(), edgeZoneWidthPx())
                 if (edgeDir != 0) {
                     activeHoldDir = edgeDir
                     isHoldingEdge = true
@@ -272,11 +282,16 @@ class JogWheelView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.x - lastTouchX
-                lastTouchX = event.x
+                val idx = event.findPointerIndex(activePointerId)
+                if (idx < 0) return true
+                val curX = event.getX(idx)
+                val dx = curX - lastTouchX
+                lastTouchX = curX
                 if (isHoldingEdge) {
-                    val zoneDir = resolveEdgeZoneDirection(event.x, width.toFloat(), edgeZoneWidthPx())
-                    if (zoneDir != activeHoldDir || abs(event.x - downTouchX) >= touchSlop * 2f) {
+                    val zoneW = edgeZoneWidthPx()
+                    val zoneDir = resolveEdgeZoneDirection(curX, width.toFloat(), zoneW)
+                    val cancelDist = maxOf(zoneW, touchSlop * 3f)
+                    if (zoneDir != activeHoldDir || abs(curX - downTouchX) >= cancelDist) {
                         stopEdgeHold()
                         isDragging = true
                         dragAccumPx = 0f
@@ -284,7 +299,7 @@ class JogWheelView @JvmOverloads constructor(
                         return true
                     }
                 }
-                if (!isDragging && abs(event.x - downTouchX) >= touchSlop) {
+                if (!isDragging && abs(curX - downTouchX) >= touchSlop) {
                     isDragging = true
                 }
                 tickOffsetPx += dx
@@ -296,12 +311,26 @@ class JogWheelView @JvmOverloads constructor(
                 invalidate()
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val pointerIndex = event.actionIndex
+                if (event.getPointerId(pointerIndex) == activePointerId) {
+                    val newIndex = if (pointerIndex == 0) 1 else 0
+                    if (newIndex < event.pointerCount) {
+                        activePointerId = event.getPointerId(newIndex)
+                        lastTouchX = event.getX(newIndex)
+                    } else {
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                    }
+                }
+                return true
+            }
             MotionEvent.ACTION_UP -> {
                 val wasHoldEdge = isHoldingEdge
                 val wasDrag = isDragging
                 stopEdgeHold()
                 isDragging = false
                 isPressedDown = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (wasHoldEdge) {
                     performClick()
@@ -311,6 +340,7 @@ class JogWheelView @JvmOverloads constructor(
                     emitStepEvents(delta)
                     performClick()
                 }
+                onInteractionEnd?.invoke()
                 invalidate()
                 return true
             }
@@ -318,7 +348,9 @@ class JogWheelView @JvmOverloads constructor(
                 stopEdgeHold()
                 isDragging = false
                 isPressedDown = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
+                onInteractionEnd?.invoke()
                 invalidate()
                 return true
             }

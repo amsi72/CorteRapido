@@ -182,8 +182,13 @@ object AppThemeManager {
     }
 
     fun applyWindowBars(activity: Activity, palette: AppThemePalette) {
+        @Suppress("DEPRECATION")
         activity.window.statusBarColor = palette.bg
+        @Suppress("DEPRECATION")
         activity.window.navigationBarColor = palette.bg
         activity.window.decorView.setBackgroundColor(palette.bg)
+        val controller = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
     }
 }

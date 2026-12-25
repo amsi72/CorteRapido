@@ -3,7 +3,10 @@ package com.corterapido.app
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.ceil
@@ -23,6 +26,7 @@ class VideoSplitter(private val context: Context) {
         onSegmentProgress: (currentPart: Int, totalParts: Int, overallPercent: Int) -> Unit = { _, _, _ -> }
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         var preparedTempFile: File? = null
+        val createdFiles = mutableListOf<File>()
         try {
             if (segmentDurationSec <= 0) {
                 return@withContext Result.failure(IllegalArgumentException("Duração deve ser maior que zero."))
@@ -96,11 +100,13 @@ class VideoSplitter(private val context: Context) {
             val outputFiles = mutableListOf<String>()
 
             for (i in 0 until totalParts) {
+                currentCoroutineContext().ensureActive()
                 val partStartMs = splitStartMs + (i * segmentMs)
                 val partEndMs = min(partStartMs + segmentMs, splitEndMs)
-                if (partEndMs <= partStartMs) break
+                if (partEndMs - partStartMs < 100L) break
 
                 val outFile = File(outputDir, "parte_${i + 1}_$timestamp.mp4")
+                createdFiles.add(outFile)
                 val result = trimmer.trim(
                     inputUri = splitSourceUri,
                     startMs = partStartMs,
@@ -116,20 +122,26 @@ class VideoSplitter(private val context: Context) {
                 )
 
                 val savedPath = result.getOrElse { error ->
+                    createdFiles.forEach { runCatching { if (it.exists()) it.delete() } }
                     return@withContext Result.failure(error)
                 }
                 outputFiles.add(savedPath)
             }
 
+            if (outputFiles.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Intervalo de vídeo inválido para divisão."))
+            }
+
             Result.success(outputFiles)
+        } catch (ce: CancellationException) {
+            createdFiles.forEach { runCatching { if (it.exists()) it.delete() } }
+            throw ce
         } catch (e: Exception) {
+            createdFiles.forEach { runCatching { if (it.exists()) it.delete() } }
             Result.failure(e)
         } finally {
             preparedTempFile?.let {
-                try {
-                    if (it.exists()) it.delete()
-                } catch (_: Exception) {
-                }
+                runCatching { if (it.exists()) it.delete() }
             }
         }
     }
@@ -142,7 +154,7 @@ class VideoSplitter(private val context: Context) {
         } catch (_: Exception) {
             0L
         } finally {
-            retriever.release()
+            runCatching { retriever.release() }
         }
     }
 }

@@ -120,4 +120,20 @@ class CorteRapidoUnitTest {
         assertEquals(1, JogWheelView.resolveEdgeZoneDirection(299f, 300f, 40f))
         assertEquals(0, JogWheelView.resolveEdgeZoneDirection(10f, 0f, 40f))
     }
+
+    @Test
+    fun updaterPreReleaseVersionComparison() {
+        assertEquals(false, UpdateChecker.isNewerVersion("1.8-rc2", "1.8"))
+        assertEquals(true, UpdateChecker.isNewerVersion("1.9", "1.8-rc2"))
+        assertEquals(true, UpdateChecker.isNewerVersion("v1.9", "1.8"))
+        assertEquals(false, UpdateChecker.isNewerVersion("1.8+build1", "1.8"))
+    }
+
+    @Test
+    fun compressionSliderGuardsInvalidBounds() {
+        assertEquals(1f, CompressionPrefs.sliderProgressToMb(50, maxProgress = 0))
+        assertEquals(10f, CompressionPrefs.sliderProgressToMb(50, minMb = 10f, maxMb = 5f))
+        assertEquals(0, CompressionPrefs.mbToSliderProgress(Float.NaN, maxProgress = 100, minMb = 1f, maxMb = 200f))
+        assertEquals(0, CompressionPrefs.mbToSliderProgress(10f, maxProgress = 0))
+    }
 }
