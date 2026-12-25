@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -31,12 +31,85 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Ler versão do app
+        id: version
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts)
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "Versão detectada: $VERSION_NAME ($VERSION_CODE)"
+
+      - name: Executar testes unitários
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Compilar APK Release
         run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Preparar APK e checksum
+        id: apk
+        run: |
+          APK_SRC=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          APK_NAME="CorteRapido-v${{ steps.version.outputs.name }}.apk"
+          cp "$APK_SRC" "$APK_NAME"
+          SHA256=$(sha256sum "$APK_NAME" | awk '{print $1}')
+          echo "file=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
       - name: Enviar APK como artifact
         uses: actions/upload-artifact@v4
         with:
           name: corte-rapido-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: ${{ steps.apk.outputs.file }}
           if-no-files-found: error
+
+      - name: Publicar release no GitHub
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VER_NAME: ${{ steps.version.outputs.name }}
+          VER_CODE: ${{ steps.version.outputs.code }}
+          APK_FILE: ${{ steps.apk.outputs.file }}
+          APK_SHA256: ${{ steps.apk.outputs.sha256 }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, xml.etree.ElementTree as ET
+          ver_name = os.environ["VER_NAME"]
+          ver_code = os.environ["VER_CODE"]
+          apk_file = os.environ["APK_FILE"]
+          apk_sha = os.environ["APK_SHA256"]
+
+          tree = ET.parse("app/src/main/res/values/strings.xml")
+          changelog = ""
+          for el in tree.getroot().findall("string"):
+              if el.attrib.get("name") == "about_changelog":
+                  changelog = (el.text or "").replace("\\n", "\n").replace('\\"', '"')
+                  break
+          latest_block = changelog.split("\n\n")[0].strip() if changelog else f"v{ver_name} ({ver_code})"
+
+          notes = (
+              f"**Corte Rápido {ver_name} (build {ver_code})**\n\n"
+              f"### Novidades\n{latest_block}\n\n"
+              "### Atualização e assinatura\n"
+              "- Assinado com o mesmo certificado persistente (`app/corte-rapido.keystore`): instala por cima da versão anterior sem precisar desinstalar.\n\n"
+              "### Requisitos e privacidade\n"
+              "- Android 8.0+ (`minSdk 26`).\n"
+              "- Gratuito, 100% local, sem anúncios, sem rastreadores e sem telemetria.\n\n"
+              f"### Arquivo\n- `{apk_file}`\n- SHA-256: `{apk_sha}`\n"
+          )
+          with open("release-notes.md", "w", encoding="utf-8") as f:
+              f.write(notes)
+          PYEOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" --clobber
+            gh release edit "$TAG" --title "Corte Rápido $TAG" --notes-file release-notes.md --draft=false --latest
+          else
+            gh release create "$TAG" "$APK_FILE" \
+              --target "$GITHUB_SHA" \
+              --title "Corte Rápido $TAG" \
+              --notes-file release-notes.md \
+              --latest
+          fi
