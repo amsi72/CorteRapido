@@ -36,7 +36,9 @@ import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -74,7 +76,9 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -209,6 +213,19 @@ class MainActivity : AppCompatActivity() {
     private val undoButtons = mutableListOf<View>()
     private val removeStartButtons = mutableListOf<View>()
     private val removeEndButtons = mutableListOf<View>()
+    private val previewButtons = mutableListOf<View>()
+    private var isPreviewActive = false
+    private var prePreviewMediaIndex = 0
+    private var prePreviewPosMs = 0L
+    private var frameHoldDelta = 0
+    private val frameHoldRunnable = object : Runnable {
+        override fun run() {
+            if (frameHoldDelta != 0) {
+                stepFrame(frameHoldDelta)
+                uiHandler.postDelayed(this, 85L)
+            }
+        }
+    }
 
     // Contextual panels
     private lateinit var trimPanel: LinearLayout
@@ -397,6 +414,14 @@ class MainActivity : AppCompatActivity() {
 
         rootStack = FrameLayout(this).apply {
             setBackgroundColor(appliedTheme.bg)
+            addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+                if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                    post {
+                        applyOrientationLayout(resources.configuration.orientation)
+                        constrainSideRailHeight()
+                    }
+                }
+            }
         }
 
         mainUiLayout = LinearLayout(this).apply {
@@ -485,6 +510,27 @@ class MainActivity : AppCompatActivity() {
             ellipsize = TextUtils.TruncateAt.END
         })
         topBar.addView(selectBtn)
+
+        val topPreviewBtn = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(appliedTheme.chip)
+                cornerRadius = 17.dp().toFloat()
+                setStroke(1.dp(), appliedTheme.borderAccent)
+            }
+            contentDescription = getString(R.string.preview_live_btn)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(topBtnHeight, topBtnHeight).apply {
+                marginEnd = 4.dp()
+            }
+            setOnClickListener { toggleLivePreview() }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_preview)
+                layoutParams = FrameLayout.LayoutParams(19.dp(), 19.dp(), Gravity.CENTER)
+            })
+        }
+        previewButtons.add(topPreviewBtn)
+        topBar.addView(topPreviewBtn)
 
         val topGenerateBg = GradientDrawable().apply {
             setColor(appliedTheme.primary)
@@ -778,10 +824,10 @@ class MainActivity : AppCompatActivity() {
 
         val prevFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 42, 34, 21, 5) {
             stepFrame(-1)
-        }
+        }.also { attachFrameHoldListener(it, -1) }
         val nextFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 42, 34, 21, 6) {
             stepFrame(1)
-        }
+        }.also { attachFrameHoldListener(it, 1) }
 
         val miniChipBg = GradientDrawable().apply {
             setColor(appliedTheme.chip)
@@ -1627,11 +1673,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun constrainSideRailHeight() {
+        if (!::sideRailOverlay.isInitialized || sideRailOverlay.visibility != View.VISIBLE) return
+        val dp = resources.displayMetrics.density
+        val winH = if (::rootStack.isInitialized && rootStack.height > 0) rootStack.height else resources.displayMetrics.heightPixels
+        val maxH = (winH - mainUiLayout.paddingTop - mainUiLayout.paddingBottom - (24 * dp).toInt()).coerceAtLeast((180 * dp).toInt())
+        val railOuter = sideRailOverlay.getChildAt(1) ?: return
+        val lp = railOuter.layoutParams as FrameLayout.LayoutParams
+        lp.leftMargin = mainUiLayout.paddingLeft
+        if (maxH > 0) {
+            railOuter.post {
+                val measured = railOuter.height
+                if (measured > maxH && lp.height != maxH) {
+                    lp.height = maxH
+                    railOuter.layoutParams = lp
+                } else if (lp.height != FrameLayout.LayoutParams.WRAP_CONTENT && measured < maxH) {
+                    lp.height = FrameLayout.LayoutParams.WRAP_CONTENT
+                    railOuter.layoutParams = lp
+                }
+            }
+        }
+    }
+
     private fun showSideRail() {
         hideMainMenu()
         if (!::sideRailOverlay.isInitialized) return
         val dp = resources.displayMetrics.density
-        val maxH = (resources.displayMetrics.heightPixels - mainUiLayout.paddingTop - mainUiLayout.paddingBottom - (24 * dp).toInt()).coerceAtLeast((180 * dp).toInt())
         val railOuter = sideRailOverlay.getChildAt(1)
         val lp = railOuter.layoutParams as FrameLayout.LayoutParams
         lp.height = FrameLayout.LayoutParams.WRAP_CONTENT
@@ -1653,15 +1720,7 @@ class MainActivity : AppCompatActivity() {
         refreshSideRailUi()
         sideRailHandle.visibility = View.GONE
         sideRailOverlay.visibility = View.VISIBLE
-        if (maxH > 0) {
-            railOuter.post {
-                if (railOuter.height > maxH) {
-                    val constrained = railOuter.layoutParams as FrameLayout.LayoutParams
-                    constrained.height = maxH
-                    railOuter.layoutParams = constrained
-                }
-            }
-        }
+        constrainSideRailHeight()
     }
 
     private fun hideSideRail() {
@@ -2241,10 +2300,10 @@ class MainActivity : AppCompatActivity() {
 
         val fsPrevBtn = makeFsIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 42, 5) {
             stepFrame(-1)
-        }
+        }.also { attachFrameHoldListener(it, -1) }
         val fsNextBtn = makeFsIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 42, 6) {
             stepFrame(1)
-        }
+        }.also { attachFrameHoldListener(it, 1) }
 
         fullscreenSpeedBtn = TextView(this).apply {
             text = formatSpeedShort(currentSpeed)
@@ -2264,6 +2323,26 @@ class MainActivity : AppCompatActivity() {
             ).apply { marginEnd = 6.dp() }
             setOnClickListener { showSpeedDialog() }
         }
+
+        val fsPreviewBtn = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(appliedTheme.chipActive)
+                cornerRadius = 10.dp().toFloat()
+                setStroke(1.dp(), appliedTheme.borderAccent)
+            }
+            contentDescription = getString(R.string.preview_live_btn)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(34.dp(), 30.dp()).apply {
+                marginEnd = 6.dp()
+            }
+            setOnClickListener { toggleLivePreview() }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_preview)
+                layoutParams = FrameLayout.LayoutParams(18.dp(), 18.dp(), Gravity.CENTER)
+            })
+        }
+        previewButtons.add(fsPreviewBtn)
 
         val fsGenerateBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2322,6 +2401,7 @@ class MainActivity : AppCompatActivity() {
         topOverlay.addView(fsPrevBtn)
         topOverlay.addView(fsNextBtn)
         topOverlay.addView(fullscreenSpeedBtn)
+        topOverlay.addView(fsPreviewBtn)
         topOverlay.addView(fsGenerateBtn)
         topOverlay.addView(exitBtn)
         fsTopStack.addView(topOverlay)
@@ -3008,29 +3088,49 @@ class MainActivity : AppCompatActivity() {
         val dp = resources.displayMetrics.density
         fun Int.dp() = (this * dp).toInt()
 
-        topBar.setPadding(8.dp(), if (isLandscape) 4.dp() else 6.dp(), 4.dp(), if (isLandscape) 4.dp() else 6.dp())
-        contentLayout.setPadding(if (isLandscape) 34.dp() else 14.dp(), if (isLandscape) 4.dp() else 6.dp(), if (isLandscape) 6.dp() else 8.dp(), if (isLandscape) 4.dp() else 6.dp())
+        val winWidthPx = if (::rootStack.isInitialized && rootStack.width > 0) rootStack.width else resources.displayMetrics.widthPixels
+        val winWidthDp = if (dp > 0f) winWidthPx / dp else 360f
+        val isWideWindow = winWidthDp >= 780f
+        val maxContentPx = 960.dp()
+        val extraSidePad = if (isWideWindow && winWidthPx > maxContentPx) {
+            ((winWidthPx - maxContentPx) / 2)
+        } else 0
 
-        val cardPadH = if (isLandscape) 6.dp() else 8.dp()
-        val cardPadV = if (isLandscape) 4.dp() else 6.dp()
-        val cardBottom = if (isLandscape) 4.dp() else 6.dp()
+        val baseLeft = if (isWideWindow) 44.dp() else if (isLandscape) 34.dp() else 14.dp()
+        val baseRight = if (isWideWindow) 16.dp() else if (isLandscape) 6.dp() else 8.dp()
+        topBar.setPadding(
+            8.dp() + extraSidePad,
+            if (isLandscape) 4.dp() else 6.dp(),
+            4.dp() + extraSidePad,
+            if (isLandscape) 4.dp() else 6.dp()
+        )
+        contentLayout.setPadding(
+            max(baseLeft, baseLeft + extraSidePad),
+            if (isLandscape) 4.dp() else 6.dp(),
+            max(baseRight, baseRight + extraSidePad),
+            if (isLandscape) 4.dp() else 6.dp()
+        )
+
+        val cardPadH = if (isWideWindow) 12.dp() else if (isLandscape) 6.dp() else 8.dp()
+        val cardPadV = if (isWideWindow) 8.dp() else if (isLandscape) 4.dp() else 6.dp()
+        val cardBottom = if (isLandscape && !isWideWindow) 4.dp() else 6.dp()
         listOf(previewCard, trimPanel, cropPanel, mergePanel, silencePanel, splitPanel, compressPanel).forEach { card ->
             card.setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
             (card.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin = cardBottom
         }
 
-        val actionH = if (isLandscape) 32.dp() else 36.dp()
+        val actionH = if (isWideWindow) 38.dp() else if (isLandscape) 32.dp() else 36.dp()
         for (i in 0 until trimActionRow.childCount) {
             trimActionRow.getChildAt(i)?.layoutParams?.height = actionH
         }
         trimActionRow.requestLayout()
 
-        cropHintText.visibility = if (isLandscape) View.GONE else View.VISIBLE
+        cropHintText.visibility = if (isLandscape && !isWideWindow) View.GONE else View.VISIBLE
         mergeScroll.layoutParams = (mergeScroll.layoutParams as LinearLayout.LayoutParams).apply {
-            height = if (isLandscape) 62.dp() else 96.dp()
-            bottomMargin = if (isLandscape) 4.dp() else 6.dp()
+            height = if (isWideWindow) 140.dp() else if (isLandscape) 62.dp() else 96.dp()
+            bottomMargin = if (isLandscape && !isWideWindow) 4.dp() else 6.dp()
         }
-        timelineTrimView.setCompact(isLandscape)
+        timelineTrimView.setCompact(isLandscape && !isWideWindow)
 
         modeBar.visibility = View.GONE
         modePickerRow.visibility = View.GONE
@@ -3042,12 +3142,61 @@ class MainActivity : AppCompatActivity() {
         previewWrapper.post { updatePlayerAspectLayout() }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val focused = currentFocus
+            val typingInField = focused is EditText
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_ESCAPE -> {
+                    if (::mainMenuOverlay.isInitialized && mainMenuOverlay.visibility == View.VISIBLE) {
+                        hideMainMenu()
+                        return true
+                    }
+                    if (::sideRailOverlay.isInitialized && sideRailOverlay.visibility == View.VISIBLE) {
+                        hideSideRail()
+                        return true
+                    }
+                    if (isFullscreen) {
+                        exitFullscreen()
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_SPACE -> if (!typingInField && selectedVideos.isNotEmpty()) {
+                    exoPlayer?.let { p -> if (p.isPlaying) p.pause() else p.play() }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (!typingInField && selectedVideos.isNotEmpty()) {
+                    stepFrame(-1)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (!typingInField && selectedVideos.isNotEmpty()) {
+                    stepFrame(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_I -> if (!typingInField && selectedVideos.isNotEmpty()) {
+                    markStartFromPlayback()
+                    return true
+                }
+                KeyEvent.KEYCODE_O -> if (!typingInField && selectedVideos.isNotEmpty()) {
+                    markEndFromPlayback()
+                    return true
+                }
+                KeyEvent.KEYCODE_Z -> if (!typingInField && event.isCtrlPressed) {
+                    undoLastRemovedSegment()
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (isFullscreen && newConfig.orientation == Configuration.ORIENTATION_PORTRAIT) {
             exitFullscreen()
         }
         applyOrientationLayout(newConfig.orientation)
+        constrainSideRailHeight()
         playerView.requestLayout()
         cropOverlayView.invalidate()
         timelineTrimView.invalidate()
@@ -3152,8 +3301,9 @@ class MainActivity : AppCompatActivity() {
         })
 
         dialog.setContentView(root)
+        val winW = if (::rootStack.isInitialized && rootStack.width > 0) rootStack.width else resources.displayMetrics.widthPixels
         dialog.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.90f).toInt(),
+            minOf((winW * 0.90f).toInt(), 520.dp()),
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
         dialog.show()
@@ -3272,11 +3422,13 @@ class MainActivity : AppCompatActivity() {
             player.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY && player.duration > 0L) {
-                        if (selectedVideos.size == 1 && !hasUserRange && player.duration != currentDurationMs) {
+                        if (!isPreviewActive && selectedVideos.size == 1 && !hasUserRange && player.duration != currentDurationMs) {
                             currentDurationMs = player.duration
                             timelineTrimView.setDurationAndRange(currentDurationMs, 0L, currentDurationMs)
                             refreshCounterNow()
                         }
+                    } else if (playbackState == Player.STATE_ENDED && isPreviewActive) {
+                        stopLivePreview()
                     }
                 }
 
@@ -3299,6 +3451,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVideosUpdated() {
+        if (isPreviewActive) {
+            isPreviewActive = false
+            updatePreviewButtonsUi()
+        }
         val firstUri = selectedVideos.firstOrNull()
         if (firstUri != null) {
             val meta = readVideoMetadata(firstUri)
@@ -3612,7 +3768,173 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun attachFrameHoldListener(view: View, deltaFrames: Int) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (isPreviewActive) stopLivePreview()
+                    v.isPressed = true
+                    stepFrame(deltaFrames)
+                    frameHoldDelta = deltaFrames
+                    uiHandler.removeCallbacks(frameHoldRunnable)
+                    uiHandler.postDelayed(frameHoldRunnable, 300L)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    stopFrameHold()
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        v.performClick()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        // Keep accessibility/keyboard clicks working without double-stepping after touch hold
+        view.setOnClickListener { }
+    }
+
+    private fun stopFrameHold() {
+        frameHoldDelta = 0
+        uiHandler.removeCallbacks(frameHoldRunnable)
+    }
+
+    private fun updatePreviewButtonsUi() {
+        val dp = resources.displayMetrics.density
+        previewButtons.forEach { btn ->
+            btn.background = GradientDrawable().apply {
+                setColor(if (isPreviewActive) Color.parseColor("#4A1E24") else appliedTheme.chip)
+                cornerRadius = (if (btn.layoutParams?.height == (30 * dp).toInt()) 10f else 17f) * dp
+                setStroke((1 * dp).toInt(), if (isPreviewActive) Color.parseColor("#FF5252") else appliedTheme.borderAccent)
+            }
+            btn.contentDescription = getString(if (isPreviewActive) R.string.preview_live_stop else R.string.preview_live_btn)
+        }
+    }
+
+    private fun toggleLivePreview() {
+        if (isPreviewActive) {
+            stopLivePreview()
+            return
+        }
+        val player = exoPlayer
+        if (player == null || selectedVideos.isEmpty()) {
+            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            return
+        }
+        stopFrameHold()
+        prePreviewMediaIndex = player.currentMediaItemIndex.coerceIn(0, selectedVideos.lastIndex)
+        prePreviewPosMs = player.currentPosition.coerceAtLeast(0L)
+
+        val applyTime = timeFilterEnabled || (currentMode == EditMode.TRIM && removedSegments.isEmpty() && hasUserRange)
+        val rangeStart = if (applyTime) timelineTrimView.startMs else 0L
+        val rangeEnd = if (applyTime) timelineTrimView.endMs else null
+        val wantSilence = silenceFilterEnabled || currentMode == EditMode.SILENCE
+        val wantMerge = currentMode == EditMode.MERGE && selectedVideos.size >= 2
+        val urisToPreview = if (wantMerge) selectedVideos.toList() else listOf(selectedVideos.first())
+        val removedCopy = if (!wantMerge) removedSegments.toList() else emptyList()
+
+        if (wantSilence) {
+            Toast.makeText(this, getString(R.string.preview_analyzing_silence), Toast.LENGTH_SHORT).show()
+        }
+
+        lifecycleScope.launch {
+            val previewItems = withContext(Dispatchers.IO) {
+                val sr = SilenceRemover(this@MainActivity)
+                val built = mutableListOf<MediaItem>()
+                for (uri in urisToPreview) {
+                    val dur = sr.readDurationMs(uri).coerceAtLeast(if (urisToPreview.size == 1) currentDurationMs else 1000L)
+                    val baseSegs = SegmentRemover.computeKeptSegments(
+                        durationMs = dur,
+                        removedRanges = removedCopy,
+                        rangeStartMs = rangeStart,
+                        rangeEndMs = rangeEnd
+                    )
+                    val finalSegs = if (wantSilence) {
+                        val nonSilent = mutableListOf<Pair<Long, Long>>()
+                        for ((s, e) in baseSegs) {
+                            nonSilent.addAll(sr.detectNonSilentSegmentsInRange(uri = uri, durationMs = dur, rangeStartMs = s, rangeEndMs = e))
+                        }
+                        if (nonSilent.isNotEmpty()) nonSilent else baseSegs
+                    } else {
+                        baseSegs
+                    }
+                    for ((s, e) in finalSegs) {
+                        val mb = MediaItem.Builder().setUri(uri)
+                        if (s > 0L || e < dur) {
+                            mb.setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(s)
+                                    .setEndPositionMs(e)
+                                    .build()
+                            )
+                        }
+                        built.add(mb.build())
+                    }
+                }
+                built
+            }
+
+            if (isFinishing || isDestroyed || selectedVideos.isEmpty()) return@launch
+            if (previewItems.isEmpty()) {
+                Toast.makeText(this@MainActivity, getString(R.string.toast_cannot_remove_all), Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            isPreviewActive = true
+            updatePreviewButtonsUi()
+            if (cropFilterEnabled && currentCropConfig().isActive()) {
+                cropOverlayView.visibility = View.VISIBLE
+            }
+            if (currentMode == EditMode.SPLIT) {
+                val pos = splitSpinner.selectedItemPosition
+                val sec = if (pos < splitPresets.size) splitPresets[pos] else (splitCustomInput.text.toString().toIntOrNull() ?: 30) * (if (splitUnitSpinner.selectedItemPosition == 1) 60 else 1)
+                if (sec > 0) {
+                    val totalMs = SegmentRemover.computeFinalDurationMs(currentDurationMs, removedCopy, rangeStart, rangeEnd)
+                    val parts = kotlin.math.ceil(totalMs / (sec * 1000.0)).toInt().coerceAtLeast(1)
+                    Toast.makeText(this@MainActivity, getString(R.string.preview_split_info, parts, sec), Toast.LENGTH_SHORT).show()
+                }
+            } else if (currentMode == EditMode.COMPRESS) {
+                val cfg = CompressionPrefs.load(this@MainActivity)
+                val first = selectedVideos.first()
+                val plan = cfg.resolveForVideo(this@MainActivity, first)
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.compress_estimate_line, CompressionPrefs.formatBytes(StorageHelper.readFileSizeBytes(this@MainActivity, first)), CompressionPrefs.formatBytes(plan.estimatedBytes)),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(this@MainActivity, getString(R.string.preview_live_started), Toast.LENGTH_SHORT).show()
+            }
+
+            player.setMediaItems(previewItems)
+            player.setPlaybackSpeed(currentSpeed)
+            player.prepare()
+            player.seekTo(0, 0L)
+            player.play()
+        }
+    }
+
+    private fun stopLivePreview() {
+        if (!isPreviewActive) return
+        isPreviewActive = false
+        updatePreviewButtonsUi()
+        cropOverlayView.visibility = if (currentMode == EditMode.CROP) View.VISIBLE else View.GONE
+        val player = exoPlayer ?: return
+        if (selectedVideos.isNotEmpty()) {
+            val mediaItems = selectedVideos.map { MediaItem.fromUri(it) }
+            player.setMediaItems(mediaItems)
+            player.setPlaybackSpeed(currentSpeed)
+            player.prepare()
+            val safeIdx = prePreviewMediaIndex.coerceIn(0, selectedVideos.lastIndex)
+            player.seekTo(safeIdx, prePreviewPosMs.coerceAtLeast(0L))
+            player.pause()
+        }
+        refreshCounterNow()
+    }
+
     private fun triggerTrimAction() {
+        if (isPreviewActive) stopLivePreview()
         val firstVideo = selectedVideos.firstOrNull()
         if (firstVideo == null) {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
@@ -4078,18 +4400,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        stopFrameHold()
         releaseScreenWakeLock()
         super.onPause()
     }
 
     override fun onStop() {
         super.onStop()
+        stopFrameHold()
         releaseScreenWakeLock()
         uiHandler.removeCallbacks(playbackTicker)
         VideoProcessingService.removeListener(processingListener)
     }
 
     override fun onDestroy() {
+        stopFrameHold()
         releaseScreenWakeLock()
         cancelLeavePromptNotification()
         cancelBackgroundStandbyNotification()
