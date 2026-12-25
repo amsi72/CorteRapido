@@ -200,7 +200,7 @@
     <string name="about_copyright">© 2026 Amsi72.</string>
     <string name="about_rights">Todos os direitos reservados.</string>
     <string name="about_privacy_text">O Corte Rápido processa todos os seus vídeos 100% localmente no dispositivo.\n\n• Nenhum vídeo ou dado pessoal é enviado para servidores externos.\n• Não há anúncios, rastreadores, SDKs de analytics ou coleta de telemetria.\n• A conexão com a internet é usada apenas quando você verifica atualizações no GitHub Releases.</string>
-    <string name="about_changelog">v1.3 (17)\n• Novo modo Remover trechos internos com união magnética automática e desfazer\n• Novo layout limpo em retrato e paisagem com menu lateral vertical expansível pela seta\n• Timeline exibe trechos removidos em vermelho riscado, marcadores de união e duração final real\n\nv1.2 (16)\n• Adicionada a seção \"Conheça meus outros apps\" na tela Sobre com ícones, descrições e links diretos para download\n\nv1.1 (15)\n• Reforço de segurança no atualizador (HTTPS estrito, validação de assinatura do APK e limite de download)\n• Correção de travamentos no motor de vídeo, remoção de silêncios e processamento em segundo plano\n• Proteção adicional em intents, permissões, área de transferência e limpeza de arquivos temporários\n\nv1.0 (1)\n• Lançamento inicial do Corte Rápido</string>
+    <string name="about_changelog">v1.4 (18)\n• Marcação de tesoura com iniciar e fechar para remover vários trechos de uma vez direto na timeline\n• Botão Gerar reduzido e removido da parte inferior para evitar toques acidentais\n• Novos botões de avançar e retroceder frame a frame com busca exata\n\nv1.3 (17)\n• Novo modo Remover trechos internos com união magnética automática e desfazer\n• Novo layout limpo em retrato e paisagem com menu lateral vertical expansível pela seta\n• Timeline exibe trechos removidos em vermelho riscado, marcadores de união e duração final real\n\nv1.2 (16)\n• Adicionada a seção \"Conheça meus outros apps\" na tela Sobre com ícones, descrições e links diretos para download\n\nv1.1 (15)\n• Reforço de segurança no atualizador (HTTPS estrito, validação de assinatura do APK e limite de download)\n• Correção de travamentos no motor de vídeo, remoção de silêncios e processamento em segundo plano\n• Proteção adicional em intents, permissões, área de transferência e limpeza de arquivos temporários\n\nv1.0 (1)\n• Lançamento inicial do Corte Rápido</string>
     <string name="about_other_apps_title">Conheça meus outros apps</string>
     <string name="about_other_apps_download">Baixar</string>
     <string name="other_app_calcfloat_desc">Calculadora flutuante com temas e fita de cálculos</string>
@@ -211,8 +211,17 @@
     <string name="mode_remove_title">Remover Trechos</string>
     <string name="mode_remove_short">Remover</string>
     <string name="mode_remove_desc">Marca partes internas para excluir e une o restante magneticamente</string>
-    <string name="remove_mode_hint">Marque início e fim do trecho a excluir e toque na tesoura</string>
+    <string name="remove_mode_hint">Use a tesoura de abrir e fechar para marcar os trechos a remover</string>
     <string name="remove_segment_action">Remover trecho marcado</string>
+    <string name="mark_remove_start_now">Iniciar marcação de remoção</string>
+    <string name="mark_remove_end_now">Fechar marcação de remoção</string>
+    <string name="remove_pending_summary">Remoção iniciada em %1$s • toque em fechar para marcar</string>
+    <string name="toast_remove_start_marked">Início da remoção marcado em %1$s</string>
+    <string name="toast_mark_remove_start_first">Marque o início da remoção primeiro</string>
+    <string name="toast_remove_mark_cancelled">Marcação aberta cancelada</string>
+    <string name="frame_prev_desc">Retroceder 1 frame</string>
+    <string name="frame_next_desc">Avançar 1 frame</string>
+    <string name="btn_generate_short">Gerar</string>
     <string name="undo_removed_segment">Desfazer último trecho removido</string>
     <string name="removed_segments_summary">%1$d trecho(s) removido(s) • duração final %2$s</string>
     <string name="toast_segment_removed">Trecho removido: %1$s – %2$s</string>

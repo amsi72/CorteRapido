@@ -80,4 +80,13 @@ class CorteRapidoUnitTest {
         )
         assertEquals(listOf(5_000L to 10_000L, 20_000L to 30_000L), clippedRange)
     }
+
+    @Test
+    fun frameStepMsMatchesFpsBounds() {
+        assertEquals(33L, MainActivity.computeFrameStepMs(30))
+        assertEquals(17L, MainActivity.computeFrameStepMs(60))
+        assertEquals(42L, MainActivity.computeFrameStepMs(24))
+        assertEquals(67L, MainActivity.computeFrameStepMs(5))
+        assertEquals(8L, MainActivity.computeFrameStepMs(240))
+    }
 }

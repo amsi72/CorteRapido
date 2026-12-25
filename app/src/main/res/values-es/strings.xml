@@ -200,7 +200,7 @@
     <string name="about_copyright">© 2026 Amsi72.</string>
     <string name="about_rights">Todos los derechos reservados.</string>
     <string name="about_privacy_text">Corte Rápido procesa todos tus videos 100% localmente en el dispositivo.\n\n• Ningún video ni dato personal se envía a servidores externos.\n• No hay anuncios, rastreadores, SDKs de analítica ni recopilación de telemetría.\n• La conexión a internet solo se usa cuando buscas actualizaciones en GitHub Releases.</string>
-    <string name="about_changelog">v1.3 (17)\n• Nuevo modo Quitar tramos internos con unión magnética automática y deshacer\n• Diseño limpio en vertical y horizontal con menú lateral desplegable mediante flecha\n• La línea de tiempo muestra los tramos quitados en rojo rayado con marcadores de unión y duración final\n\nv1.2 (16)\n• Añadida la sección \"Conoce mis otras apps\" en la pantalla Acerca de con iconos, descripciones y enlaces directos de descarga\n\nv1.1 (15)\n• Refuerzo de seguridad en el actualizador (HTTPS estricto, validación de firma del APK y límite de descarga)\n• Corrección de bloqueos en el motor de video, detección de silencios y concurrencia en segundo plano\n• Protección adicional en intents, permisos, portapapeles y limpieza de archivos temporales\n\nv1.0 (1)\n• Lanzamiento inicial de Corte Rápido</string>
+    <string name="about_changelog">v1.4 (18)\n• Marcación con tijeras de inicio y cierre para quitar varios tramos a la vez en la línea de tiempo\n• Botón Generar reducido y retirado de la parte inferior para evitar toques accidentales\n• Nuevos botones para retroceder y avanzar fotograma a fotograma con búsqueda exacta\n\nv1.3 (17)\n• Nuevo modo Quitar tramos internos con unión magnética automática y deshacer\n• Diseño limpio en vertical y horizontal con menú lateral desplegable mediante flecha\n• La línea de tiempo muestra los tramos quitados en rojo rayado con marcadores de unión y duración final\n\nv1.2 (16)\n• Añadida la sección \"Conoce mis otras apps\" en la pantalla Acerca de con iconos, descripciones y enlaces directos de descarga\n\nv1.1 (15)\n• Refuerzo de seguridad en el actualizador (HTTPS estricto, validación de firma del APK y límite de descarga)\n• Corrección de bloqueos en el motor de video, detección de silencios y concurrencia en segundo plano\n• Protección adicional en intents, permisos, portapapeles y limpieza de archivos temporales\n\nv1.0 (1)\n• Lanzamiento inicial de Corte Rápido</string>
     <string name="about_other_apps_title">Conoce mis otras apps</string>
     <string name="about_other_apps_download">Descargar</string>
     <string name="other_app_calcfloat_desc">Calculadora flotante con temas y cinta de cálculos</string>
@@ -211,8 +211,17 @@
     <string name="mode_remove_title">Quitar Tramos</string>
     <string name="mode_remove_short">Quitar</string>
     <string name="mode_remove_desc">Marca partes internas para excluir y une el resto magnéticamente</string>
-    <string name="remove_mode_hint">Marca inicio y fin del tramo a excluir y toca las tijeras</string>
+    <string name="remove_mode_hint">Usa las tijeras de abrir y cerrar para marcar los tramos a quitar</string>
     <string name="remove_segment_action">Quitar tramo marcado</string>
+    <string name="mark_remove_start_now">Iniciar marca de eliminación</string>
+    <string name="mark_remove_end_now">Cerrar marca de eliminación</string>
+    <string name="remove_pending_summary">Eliminación iniciada en %1$s • toca cerrar para marcar</string>
+    <string name="toast_remove_start_marked">Inicio de eliminación marcado en %1$s</string>
+    <string name="toast_mark_remove_start_first">Marca primero el inicio de la eliminación</string>
+    <string name="toast_remove_mark_cancelled">Marca abierta cancelada</string>
+    <string name="frame_prev_desc">Retroceder 1 fotograma</string>
+    <string name="frame_next_desc">Avanzar 1 fotograma</string>
+    <string name="btn_generate_short">Generar</string>
     <string name="undo_removed_segment">Deshacer último tramo quitado</string>
     <string name="removed_segments_summary">%1$d tramo(s) quitado(s) • duración final %2$s</string>
     <string name="toast_segment_removed">Tramo quitado: %1$s – %2$s</string>

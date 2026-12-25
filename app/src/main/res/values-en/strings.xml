@@ -200,7 +200,7 @@
     <string name="about_copyright">© 2026 Amsi72.</string>
     <string name="about_rights">All rights reserved.</string>
     <string name="about_privacy_text">Corte Rápido processes all your videos 100% locally on your device.\n\n• No videos or personal data are sent to external servers.\n• There are no ads, trackers, analytics SDKs, or telemetry collection.\n• Internet access is only used when you check for updates on GitHub Releases.</string>
-    <string name="about_changelog">v1.3 (17)\n• New Remove Segments mode with automatic magnetic join and undo\n• Clean layout in portrait and landscape with expandable vertical side rail\n• Timeline highlights removed segments in striped red with joint markers and live final duration\n\nv1.2 (16)\n• Added \"Explore my other apps\" section on the About screen with icons, descriptions, and direct download links\n\nv1.1 (15)\n• Hardened updater security (strict HTTPS, fail-closed APK signature validation, and download size limits)\n• Fixed deadlocks in video processing engines, silence removal metadata handling, and background service concurrency\n• Added safer intent, permission, clipboard handling, and SAF temporary file cleanup\n\nv1.0 (1)\n• Initial release of Corte Rápido</string>
+    <string name="about_changelog">v1.4 (18)\n• Scissors start/end marking to remove multiple inner segments at once directly on the timeline\n• Smaller Generate button moved out of the bottom bar to prevent accidental taps\n• New frame-by-frame step backward and forward buttons with exact seeking\n\nv1.3 (17)\n• New Remove Segments mode with automatic magnetic join and undo\n• Clean layout in portrait and landscape with expandable vertical side rail\n• Timeline highlights removed segments in striped red with joint markers and live final duration\n\nv1.2 (16)\n• Added \"Explore my other apps\" section on the About screen with icons, descriptions, and direct download links\n\nv1.1 (15)\n• Hardened updater security (strict HTTPS, fail-closed APK signature validation, and download size limits)\n• Fixed deadlocks in video processing engines, silence removal metadata handling, and background service concurrency\n• Added safer intent, permission, clipboard handling, and SAF temporary file cleanup\n\nv1.0 (1)\n• Initial release of Corte Rápido</string>
     <string name="about_other_apps_title">Explore my other apps</string>
     <string name="about_other_apps_download">Download</string>
     <string name="other_app_calcfloat_desc">Floating calculator with themes and calculation tape</string>
@@ -211,8 +211,17 @@
     <string name="mode_remove_title">Remove Segments</string>
     <string name="mode_remove_short">Remove</string>
     <string name="mode_remove_desc">Mark inner sections to cut out and magnetically join the rest</string>
-    <string name="remove_mode_hint">Mark start and end of the section to remove, then tap scissors</string>
+    <string name="remove_mode_hint">Use the open and close scissors marks to select segments to remove</string>
     <string name="remove_segment_action">Remove marked segment</string>
+    <string name="mark_remove_start_now">Start removal mark</string>
+    <string name="mark_remove_end_now">Close removal mark</string>
+    <string name="remove_pending_summary">Removal started at %1$s • tap close to mark</string>
+    <string name="toast_remove_start_marked">Removal start marked at %1$s</string>
+    <string name="toast_mark_remove_start_first">Mark the removal start first</string>
+    <string name="toast_remove_mark_cancelled">Open removal mark cancelled</string>
+    <string name="frame_prev_desc">Step back 1 frame</string>
+    <string name="frame_next_desc">Step forward 1 frame</string>
+    <string name="btn_generate_short">Export</string>
     <string name="undo_removed_segment">Undo last removed segment</string>
     <string name="removed_segments_summary">%1$d segment(s) removed • final duration %2$s</string>
     <string name="toast_segment_removed">Segment removed: %1$s – %2$s</string>

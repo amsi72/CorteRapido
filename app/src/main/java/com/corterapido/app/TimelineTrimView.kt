@@ -22,6 +22,7 @@ class TimelineTrimView(context: Context) : View(context) {
         private set
     private var playheadMs: Long = 0L
     private var removedRanges: List<Pair<Long, Long>> = emptyList()
+    private var pendingRemoveStartMs: Long? = null
 
     var onRangeChanged: ((startMs: Long, endMs: Long, fromUser: Boolean) -> Unit)? = null
 
@@ -79,6 +80,19 @@ class TimelineTrimView(context: Context) : View(context) {
         color = Color.parseColor("#EF5350")
         style = Paint.Style.STROKE
         strokeWidth = 1.4f * dp
+    }
+    private val pendingRemoveFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#55EF5350")
+        style = Paint.Style.FILL
+    }
+    private val pendingRemoveLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF5252")
+        style = Paint.Style.STROKE
+        strokeWidth = 2.4f * dp
+    }
+    private val pendingRemoveDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF5252")
+        style = Paint.Style.FILL
     }
     private val magnetJointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#42A5F5")
@@ -144,6 +158,11 @@ class TimelineTrimView(context: Context) : View(context) {
     }
 
     fun getRemovedRanges(): List<Pair<Long, Long>> = removedRanges
+
+    fun setPendingRemoveStart(ms: Long?) {
+        pendingRemoveStartMs = ms?.coerceIn(0L, durationMs)
+        invalidate()
+    }
 
     fun updatePlayhead(currentMs: Long) {
         playheadMs = currentMs.coerceIn(0L, durationMs)
@@ -217,6 +236,20 @@ class TimelineTrimView(context: Context) : View(context) {
         } else {
             canvas.drawRect(activeRect, activeTrackPaint)
         }
+
+        // Draw live open removal mark preview while waiting for closing mark
+        val pendingStart = pendingRemoveStartMs
+        if (pendingStart != null) {
+            val pX = msToX(pendingStart)
+            val playXPreview = msToX(playheadMs)
+            if (playXPreview > pX + 1f) {
+                canvas.drawRect(RectF(pX, trackTop, playXPreview, trackBottom), pendingRemoveFillPaint)
+            }
+            canvas.drawLine(pX, trackTop, pX, trackBottom, pendingRemoveLinePaint)
+            canvas.drawCircle(pX, trackTop, knobRadius * 0.9f, pendingRemoveDotPaint)
+            canvas.drawCircle(pX, trackBottom, knobRadius * 0.9f, pendingRemoveDotPaint)
+        }
+
         canvas.drawRoundRect(trackRect, cornerRadius, cornerRadius, borderPaint)
 
         val playX = msToX(playheadMs)

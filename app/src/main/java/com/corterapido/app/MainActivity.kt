@@ -72,11 +72,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 class MainActivity : AppCompatActivity() {
 
@@ -117,6 +119,12 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SILENCE_ENABLED = "state_silence_enabled"
         private const val KEY_COMPRESS_ENABLED = "state_compress_enabled"
         private const val KEY_REMOVED_RANGES = "state_removed_ranges"
+        private const val KEY_PENDING_REMOVE_START = "state_pending_remove_start"
+
+        fun computeFrameStepMs(fps: Int): Long {
+            val safeFps = fps.coerceIn(15, 120)
+            return (1000.0 / safeFps).roundToLong().coerceAtLeast(1L)
+        }
 
         private const val DEFAULT_VIDEO_RATIO = 16f / 9f
         private const val ACTION_LEAVE_CLOSE = "com.corterapido.app.ACTION_LEAVE_CLOSE"
@@ -130,6 +138,7 @@ class MainActivity : AppCompatActivity() {
 
     private val selectedVideos = mutableListOf<Uri>()
     private val removedSegments = mutableListOf<Pair<Long, Long>>()
+    private var pendingRemoveStartMs: Long? = null
     private var currentMode = EditMode.TRIM
     private var currentDurationMs: Long = 30_000L
     private var currentFps: Int = 30
@@ -198,6 +207,8 @@ class MainActivity : AppCompatActivity() {
     private val railModeIcons = mutableMapOf<EditMode, ImageView>()
     private val railModeLabels = mutableMapOf<EditMode, TextView>()
     private val undoButtons = mutableListOf<View>()
+    private val removeStartButtons = mutableListOf<View>()
+    private val removeEndButtons = mutableListOf<View>()
 
     // Contextual panels
     private lateinit var trimPanel: LinearLayout
@@ -311,6 +322,7 @@ class MainActivity : AppCompatActivity() {
             selectedVideos.clear()
             selectedVideos.addAll(uris)
             removedSegments.clear()
+            pendingRemoveStartMs = null
             hasUserRange = false
             timeFilterEnabled = false
             cropFilterEnabled = false
@@ -334,6 +346,7 @@ class MainActivity : AppCompatActivity() {
             selectedVideos.clear()
             selectedVideos.add(uri)
             removedSegments.clear()
+            pendingRemoveStartMs = null
             hasUserRange = false
             timeFilterEnabled = false
             cropFilterEnabled = false
@@ -702,67 +715,109 @@ class MainActivity : AppCompatActivity() {
         liveTimeText = TextView(this).apply {
             text = getString(R.string.cut_duration_counter, "00:00.00", "00:30.00")
             setTextColor(appliedTheme.accentLight)
-            textSize = 11.5f
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 4.dp()
+            }
+        }
+
+        fun makeSmallStripIconBtn(iconRes: Int, descRes: Int, marginEndDp: Int, action: () -> Unit): FrameLayout {
+            val bg = GradientDrawable().apply {
+                setColor(appliedTheme.chip)
+                cornerRadius = 10.dp().toFloat()
+                setStroke(1.dp(), appliedTheme.borderAccent)
+            }
+            return FrameLayout(this).apply {
+                background = bg
+                contentDescription = getString(descRes)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(28.dp(), 28.dp()).apply {
+                    marginEnd = marginEndDp.dp()
+                }
+                setOnClickListener { action() }
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(iconRes)
+                    layoutParams = FrameLayout.LayoutParams(15.dp(), 15.dp(), Gravity.CENTER)
+                })
+            }
+        }
+
+        val prevFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 3) {
+            stepFrame(-1)
+        }
+        val nextFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 5) {
+            stepFrame(1)
         }
 
         val miniChipBg = GradientDrawable().apply {
             setColor(appliedTheme.chip)
-            cornerRadius = 12.dp().toFloat()
+            cornerRadius = 10.dp().toFloat()
             setStroke(1.dp(), appliedTheme.borderAccent)
         }
         val speedBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = miniChipBg
-            setPadding(8.dp(), 4.dp(), 8.dp(), 4.dp())
+            setPadding(6.dp(), 0, 6.dp(), 0)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = 6.dp() }
+                28.dp()
+            ).apply { marginEnd = 4.dp() }
             setOnClickListener { showSpeedDialog() }
         }
         speedBtn.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_speed)
-            layoutParams = LinearLayout.LayoutParams(14.dp(), 14.dp()).apply { marginEnd = 4.dp() }
+            layoutParams = LinearLayout.LayoutParams(13.dp(), 13.dp()).apply { marginEnd = 3.dp() }
         })
         speedBtnText = TextView(this).apply {
             text = formatSpeedShort(currentSpeed)
             setTextColor(Color.WHITE)
-            textSize = 11.5f
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
         speedBtn.addView(speedBtnText)
 
-        val fsBtnBg = GradientDrawable().apply {
-            setColor(appliedTheme.chip)
-            cornerRadius = 12.dp().toFloat()
-            setStroke(1.dp(), appliedTheme.borderAccent)
+        val fullscreenBtn = makeSmallStripIconBtn(R.drawable.ic_fullscreen, R.string.fullscreen_enter, 5) {
+            enterFullscreen()
         }
-        val fullscreenBtn = LinearLayout(this).apply {
+
+        val compactGenerateBg = GradientDrawable().apply {
+            setColor(appliedTheme.primary)
+            cornerRadius = 10.dp().toFloat()
+        }
+        val compactGenerateBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = fsBtnBg
-            setPadding(8.dp(), 4.dp(), 8.dp(), 4.dp())
-            setOnClickListener { enterFullscreen() }
+            background = compactGenerateBg
+            contentDescription = getString(R.string.btn_generate_video)
+            setPadding(10.dp(), 0, 10.dp(), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                28.dp()
+            )
+            setOnClickListener { triggerTrimAction() }
         }
-        fullscreenBtn.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_fullscreen)
-            layoutParams = LinearLayout.LayoutParams(14.dp(), 14.dp()).apply { marginEnd = 4.dp() }
-        })
-        fullscreenBtn.addView(TextView(this).apply {
-            text = getString(R.string.fullscreen_enter)
+        compactGenerateBtn.addView(TextView(this).apply {
+            text = getString(R.string.btn_generate_short)
             setTextColor(Color.WHITE)
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            maxLines = 1
         })
 
         playerControlsStrip.addView(liveTimeText)
+        playerControlsStrip.addView(prevFrameBtn)
+        playerControlsStrip.addView(nextFrameBtn)
         playerControlsStrip.addView(speedBtn)
         playerControlsStrip.addView(fullscreenBtn)
+        playerControlsStrip.addView(compactGenerateBtn)
 
         trimActionRow = buildTrimActionRow(dp).apply {
             setPadding(0, 6.dp(), 0, 0)
@@ -2045,7 +2100,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        fun makeIconActionBtn(iconRes: Int, descRes: Int, widthDp: Int, action: () -> Unit): LinearLayout {
+        fun makeIconActionBtn(iconRes: Int, descRes: Int, marginEndDp: Int, action: () -> Unit): LinearLayout {
             val bg = GradientDrawable().apply {
                 setColor(appliedTheme.chip)
                 cornerRadius = 12.dp().toFloat()
@@ -2057,8 +2112,8 @@ class MainActivity : AppCompatActivity() {
                 background = bg
                 contentDescription = getString(descRes)
                 setPadding(6.dp(), 6.dp(), 6.dp(), 6.dp())
-                layoutParams = LinearLayout.LayoutParams(widthDp.dp(), 36.dp()).apply {
-                    marginEnd = 6.dp()
+                layoutParams = LinearLayout.LayoutParams(0, 36.dp(), 1f).apply {
+                    if (marginEndDp > 0) marginEnd = marginEndDp.dp()
                 }
                 setOnClickListener { action() }
                 addView(ImageView(this@MainActivity).apply {
@@ -2071,50 +2126,34 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        row.addView(makeIconActionBtn(R.drawable.ic_mark_start, R.string.mark_start_now, 42) {
+        row.addView(makeIconActionBtn(R.drawable.ic_mark_start, R.string.mark_start_now, 6) {
             markStartFromPlayback()
         })
-        row.addView(makeIconActionBtn(R.drawable.ic_mark_end, R.string.mark_end_now, 42) {
+        row.addView(makeIconActionBtn(R.drawable.ic_mark_end, R.string.mark_end_now, 6) {
             markEndFromPlayback()
         })
-        row.addView(makeIconActionBtn(R.drawable.ic_clock, R.string.exact_time_dialog_title, 38) {
+        row.addView(makeIconActionBtn(R.drawable.ic_clock, R.string.exact_time_dialog_title, 6) {
             showExactTimeDialog()
         })
-        row.addView(makeIconActionBtn(R.drawable.ic_remove_segment, R.string.remove_segment_action, 38) {
-            removeMarkedSegment()
-        })
-        val undoBtn = makeIconActionBtn(R.drawable.ic_undo, R.string.undo_removed_segment, 38) {
+        val removeStartBtn = makeIconActionBtn(R.drawable.ic_remove_start, R.string.mark_remove_start_now, 6) {
+            markRemoveStartFromPlayback()
+        }
+        removeStartButtons.add(removeStartBtn)
+        row.addView(removeStartBtn)
+        val removeEndBtn = makeIconActionBtn(R.drawable.ic_remove_end, R.string.mark_remove_end_now, 6) {
+            markRemoveEndFromPlayback()
+        }
+        removeEndButtons.add(removeEndBtn)
+        row.addView(removeEndBtn)
+        val undoBtn = makeIconActionBtn(R.drawable.ic_undo, R.string.undo_removed_segment, 0) {
             undoLastRemovedSegment()
         }.apply {
-            alpha = if (removedSegments.isEmpty()) 0.4f else 1.0f
-            isEnabled = removedSegments.isNotEmpty()
+            val hasUndo = pendingRemoveStartMs != null || removedSegments.isNotEmpty()
+            alpha = if (hasUndo) 1.0f else 0.4f
+            isEnabled = hasUndo
         }
         undoButtons.add(undoBtn)
         row.addView(undoBtn)
-
-        val generateBg = GradientDrawable().apply {
-            setColor(appliedTheme.primary)
-            cornerRadius = 12.dp().toFloat()
-        }
-        val generateBtn = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = generateBg
-            setPadding(8.dp(), 6.dp(), 8.dp(), 6.dp())
-            layoutParams = LinearLayout.LayoutParams(0, 36.dp(), 1f)
-            setOnClickListener { triggerTrimAction() }
-        }
-        generateBtn.addView(TextView(this).apply {
-            text = getString(R.string.btn_generate_video)
-            setTextColor(Color.WHITE)
-            textSize = 12.5f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        row.addView(generateBtn)
 
         return row
     }
@@ -2157,7 +2196,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#990F1722"))
-            setPadding(16.dp(), 10.dp(), 12.dp(), 8.dp())
+            setPadding(12.dp(), 8.dp(), 10.dp(), 8.dp())
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -2167,53 +2206,120 @@ class MainActivity : AppCompatActivity() {
         fullscreenTimeText = TextView(this).apply {
             text = getString(R.string.cut_duration_counter, "00:00.00", "00:30.00")
             setTextColor(appliedTheme.accentLight)
-            textSize = 13.5f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 6.dp()
+            }
         }
+
+        fun makeFsIconBtn(iconRes: Int, descRes: Int, marginEndDp: Int, action: () -> Unit): FrameLayout {
+            return FrameLayout(this).apply {
+                background = GradientDrawable().apply {
+                    setColor(appliedTheme.chipActive)
+                    cornerRadius = 10.dp().toFloat()
+                    setStroke(1.dp(), appliedTheme.accentStrong)
+                }
+                contentDescription = getString(descRes)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(32.dp(), 30.dp()).apply {
+                    marginEnd = marginEndDp.dp()
+                }
+                setOnClickListener { action() }
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(iconRes)
+                    layoutParams = FrameLayout.LayoutParams(16.dp(), 16.dp(), Gravity.CENTER)
+                })
+            }
+        }
+
+        val fsPrevBtn = makeFsIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 4) {
+            stepFrame(-1)
+        }
+        val fsNextBtn = makeFsIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 6) {
+            stepFrame(1)
+        }
+
         fullscreenSpeedBtn = TextView(this).apply {
             text = formatSpeedShort(currentSpeed)
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 setColor(appliedTheme.chipActive)
-                cornerRadius = 14.dp().toFloat()
+                cornerRadius = 10.dp().toFloat()
                 setStroke(1.dp(), appliedTheme.accentStrong)
             }
-            setPadding(12.dp(), 6.dp(), 12.dp(), 6.dp())
+            setPadding(10.dp(), 0, 10.dp(), 0)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = 8.dp() }
+                30.dp()
+            ).apply { marginEnd = 6.dp() }
             setOnClickListener { showSpeedDialog() }
         }
-        val exitBtn = LinearLayout(this).apply {
+
+        val fsGenerateBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 setColor(appliedTheme.primary)
-                cornerRadius = 14.dp().toFloat()
+                cornerRadius = 10.dp().toFloat()
             }
-            setPadding(10.dp(), 6.dp(), 12.dp(), 6.dp())
+            contentDescription = getString(R.string.btn_generate_video)
+            setPadding(12.dp(), 0, 12.dp(), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                30.dp()
+            ).apply { marginEnd = 6.dp() }
+            setOnClickListener { triggerTrimAction() }
+        }
+        fsGenerateBtn.addView(TextView(this).apply {
+            text = getString(R.string.btn_generate_short)
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            maxLines = 1
+        })
+
+        val exitBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(appliedTheme.chipActive)
+                cornerRadius = 10.dp().toFloat()
+                setStroke(1.dp(), appliedTheme.borderAccent)
+            }
+            setPadding(9.dp(), 0, 10.dp(), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                30.dp()
+            )
             setOnClickListener { exitFullscreen() }
         }
         exitBtn.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_fullscreen_exit)
             imageTintList = ColorStateList.valueOf(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(16.dp(), 16.dp()).apply { marginEnd = 5.dp() }
+            layoutParams = LinearLayout.LayoutParams(15.dp(), 15.dp()).apply { marginEnd = 4.dp() }
         })
         exitBtn.addView(TextView(this).apply {
             text = getString(R.string.fullscreen_exit)
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         })
 
         topOverlay.addView(fullscreenTimeText)
+        topOverlay.addView(fsPrevBtn)
+        topOverlay.addView(fsNextBtn)
         topOverlay.addView(fullscreenSpeedBtn)
+        topOverlay.addView(fsGenerateBtn)
         topOverlay.addView(exitBtn)
         fsTopStack.addView(topOverlay)
         fsColumn.addView(fsTopStack)
@@ -3158,6 +3264,7 @@ class MainActivity : AppCompatActivity() {
     private fun initPlayer() {
         exoPlayer = ExoPlayer.Builder(this).build().also { player ->
             playerView.player = player
+            player.setSeekParameters(SeekParameters.EXACT)
             player.setPlaybackSpeed(currentSpeed)
             player.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -3202,6 +3309,7 @@ class MainActivity : AppCompatActivity() {
             currentVideoAspectRatio = DEFAULT_VIDEO_RATIO
         }
         timelineTrimView.setRemovedRanges(removedSegments)
+        timelineTrimView.setPendingRemoveStart(pendingRemoveStartMs)
         updateRemovedSegmentsUi()
         updateMergePreview()
         rebuildMergeOrderList()
@@ -3365,13 +3473,52 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, getString(R.string.toast_marked_end, formatMinSecCs(pos)), Toast.LENGTH_SHORT).show()
     }
 
-    private fun removeMarkedSegment() {
-        if (selectedVideos.isEmpty()) {
+    private fun stepFrame(deltaFrames: Int) {
+        val player = exoPlayer
+        if (player == null || selectedVideos.isEmpty()) {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
             return
         }
-        val segStart = timelineTrimView.startMs
-        val segEnd = timelineTrimView.endMs
+        if (player.isPlaying) {
+            player.pause()
+        }
+        val stepMs = computeFrameStepMs(currentFps)
+        val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
+        val targetMs = (player.currentPosition + deltaFrames * stepMs).coerceIn(0L, maxPos)
+        player.seekTo(targetMs)
+        timelineTrimView.updatePlayhead(targetMs)
+        val counterText = buildLiveCounterText(targetMs)
+        liveTimeText.text = counterText
+        if (isFullscreen && ::fullscreenTimeText.isInitialized) {
+            fullscreenTimeText.text = counterText
+        }
+    }
+
+    private fun markRemoveStartFromPlayback() {
+        val player = exoPlayer
+        if (player == null || selectedVideos.isEmpty()) {
+            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pos = player.currentPosition.coerceIn(0L, max(0L, currentDurationMs - SegmentRemover.MIN_SEGMENT_MS))
+        pendingRemoveStartMs = pos
+        timelineTrimView.setPendingRemoveStart(pos)
+        updateRemovedSegmentsUi()
+        Toast.makeText(this, getString(R.string.toast_remove_start_marked, formatMinSecCs(pos)), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun markRemoveEndFromPlayback() {
+        val player = exoPlayer
+        if (player == null || selectedVideos.isEmpty()) {
+            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val segStart = pendingRemoveStartMs
+        if (segStart == null) {
+            Toast.makeText(this, getString(R.string.toast_mark_remove_start_first), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val segEnd = player.currentPosition.coerceIn(0L, currentDurationMs)
         if (segEnd - segStart < SegmentRemover.MIN_SEGMENT_MS) {
             Toast.makeText(this, getString(R.string.toast_invalid_time), Toast.LENGTH_SHORT).show()
             return
@@ -3386,10 +3533,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         removedSegments.add(segStart to segEnd)
-        // Reset outer handles so user can keep marking additional inner segments
-        hasUserRange = false
-        timeFilterEnabled = false
-        timelineTrimView.updateRange(0L, currentDurationMs, notify = false)
+        pendingRemoveStartMs = null
+        timelineTrimView.setPendingRemoveStart(null)
         timelineTrimView.setRemovedRanges(removedSegments)
         updateRemovedSegmentsUi()
         updateActiveFiltersUi()
@@ -3402,6 +3547,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun undoLastRemovedSegment() {
+        if (pendingRemoveStartMs != null) {
+            pendingRemoveStartMs = null
+            timelineTrimView.setPendingRemoveStart(null)
+            updateRemovedSegmentsUi()
+            Toast.makeText(this, getString(R.string.toast_remove_mark_cancelled), Toast.LENGTH_SHORT).show()
+            return
+        }
         if (removedSegments.isEmpty()) return
         removedSegments.removeAt(removedSegments.lastIndex)
         timelineTrimView.setRemovedRanges(removedSegments)
@@ -3411,14 +3563,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateRemovedSegmentsUi() {
+        val dp = resources.displayMetrics.density
         val count = SegmentRemover.normalizeRemovedRanges(currentDurationMs, removedSegments).size
-        val hasItems = removedSegments.isNotEmpty()
+        val hasPending = pendingRemoveStartMs != null
+        val hasUndo = hasPending || removedSegments.isNotEmpty()
+
+        removeStartButtons.forEach { btn ->
+            btn.background = GradientDrawable().apply {
+                setColor(if (hasPending) Color.parseColor("#4A1E24") else appliedTheme.chip)
+                cornerRadius = 12f * dp
+                setStroke((1 * dp).toInt(), if (hasPending) Color.parseColor("#FF5252") else appliedTheme.accentStrong)
+            }
+        }
+        removeEndButtons.forEach { btn ->
+            btn.alpha = if (hasPending) 1.0f else 0.55f
+            btn.background = GradientDrawable().apply {
+                setColor(if (hasPending) Color.parseColor("#4A1E24") else appliedTheme.chip)
+                cornerRadius = 12f * dp
+                setStroke((1 * dp).toInt(), if (hasPending) Color.parseColor("#FF5252") else appliedTheme.accentStrong)
+            }
+        }
         undoButtons.forEach { btn ->
-            btn.alpha = if (hasItems) 1.0f else 0.4f
-            btn.isEnabled = hasItems
+            btn.alpha = if (hasUndo) 1.0f else 0.4f
+            btn.isEnabled = hasUndo
         }
         if (::removedSegmentsCaption.isInitialized) {
-            if (count > 0) {
+            val pending = pendingRemoveStartMs
+            if (pending != null) {
+                removedSegmentsCaption.text = getString(
+                    R.string.remove_pending_summary,
+                    formatMinSecCs(pending)
+                )
+                removedSegmentsCaption.visibility = View.VISIBLE
+            } else if (count > 0) {
                 val finalMs = SegmentRemover.computeFinalDurationMs(
                     durationMs = currentDurationMs,
                     removedRanges = removedSegments,
@@ -3523,6 +3700,7 @@ class MainActivity : AppCompatActivity() {
                 selectedVideos.clear()
                 selectedVideos.add(sharedUri)
                 removedSegments.clear()
+                pendingRemoveStartMs = null
                 hasUserRange = false
                 timeFilterEnabled = false
                 cropFilterEnabled = false
@@ -3768,6 +3946,7 @@ class MainActivity : AppCompatActivity() {
             flat[idx * 2 + 1] = e
         }
         outState.putLongArray(KEY_REMOVED_RANGES, flat)
+        outState.putLong(KEY_PENDING_REMOVE_START, pendingRemoveStartMs ?: -1L)
     }
 
     private fun restoreSavedState(state: Bundle) {
@@ -3799,6 +3978,8 @@ class MainActivity : AppCompatActivity() {
                 i += 2
             }
         }
+        val savedPending = state.getLong(KEY_PENDING_REMOVE_START, -1L)
+        pendingRemoveStartMs = if (savedPending >= 0L) savedPending else null
 
         val savedCropPreset = state.getInt(KEY_CROP_PRESET, CropPreset.ORIGINAL.ordinal)
             .coerceIn(0, CropPreset.entries.lastIndex)
@@ -3818,6 +3999,7 @@ class MainActivity : AppCompatActivity() {
         fullscreenSpeedBtn.text = formatSpeedShort(currentSpeed)
         timelineTrimView.setDurationAndRange(currentDurationMs, startMs, endMs)
         timelineTrimView.setRemovedRanges(removedSegments)
+        timelineTrimView.setPendingRemoveStart(pendingRemoveStartMs)
 
         val modeIdx = state.getInt(KEY_MODE, 0)
         switchEditMode(EditMode.entries.getOrElse(modeIdx) { EditMode.TRIM })
