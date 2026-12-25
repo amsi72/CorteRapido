@@ -86,7 +86,8 @@ class MainActivity : AppCompatActivity() {
         MERGE(R.string.mode_merge_title, R.string.mode_merge_short, R.string.mode_merge_desc, R.drawable.ic_merge),
         SILENCE(R.string.mode_silence_title, R.string.mode_silence_short, R.string.mode_silence_desc, R.drawable.ic_silence),
         SPLIT(R.string.mode_split_title, R.string.mode_split_short, R.string.mode_split_desc, R.drawable.ic_split),
-        COMPRESS(R.string.mode_compress_title, R.string.mode_compress_short, R.string.mode_compress_desc, R.drawable.ic_compress)
+        COMPRESS(R.string.mode_compress_title, R.string.mode_compress_short, R.string.mode_compress_desc, R.drawable.ic_compress),
+        REMOVE(R.string.mode_remove_title, R.string.mode_remove_short, R.string.mode_remove_desc, R.drawable.ic_remove_segment)
     }
 
     private enum class MenuScreen { ROOT, COLORS, LANGUAGES }
@@ -115,6 +116,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_CROP_ENABLED = "state_crop_enabled"
         private const val KEY_SILENCE_ENABLED = "state_silence_enabled"
         private const val KEY_COMPRESS_ENABLED = "state_compress_enabled"
+        private const val KEY_REMOVED_RANGES = "state_removed_ranges"
 
         private const val DEFAULT_VIDEO_RATIO = 16f / 9f
         private const val ACTION_LEAVE_CLOSE = "com.corterapido.app.ACTION_LEAVE_CLOSE"
@@ -127,6 +129,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val selectedVideos = mutableListOf<Uri>()
+    private val removedSegments = mutableListOf<Pair<Long, Long>>()
     private var currentMode = EditMode.TRIM
     private var currentDurationMs: Long = 30_000L
     private var currentFps: Int = 30
@@ -141,6 +144,7 @@ class MainActivity : AppCompatActivity() {
     private var lastSelectedCropPresetIdx = CropPreset.ORIGINAL.ordinal
     private var isFullscreen = false
     private var suppressLeavePrompt = false
+    private var isRailFiltersExpanded = false
 
     private val speedValues = floatArrayOf(0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f)
     private val speedLabels = arrayOf("0,5x (Slow 2x)", "0,75x (Slow)", "1x (Normal)", "1,5x", "2x", "2,5x", "3x")
@@ -154,6 +158,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var mainMenuOverlay: FrameLayout
     private lateinit var mainMenuCard: LinearLayout
+    private lateinit var sideRailHandle: FrameLayout
+    private lateinit var sideRailOverlay: FrameLayout
+    private lateinit var sideRailPanel: LinearLayout
+    private lateinit var railFiltersPopup: LinearLayout
+    private lateinit var railFiltersBtn: LinearLayout
+    private lateinit var railFiltersLabel: TextView
     private var mainMenuScreen: MenuScreen = MenuScreen.ROOT
     private var appliedTheme: AppThemePalette = AppThemePalette.BLUE_DARK
     private lateinit var fullscreenVideoHost: FrameLayout
@@ -179,10 +189,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var filterSilenceChip: TextView
     private lateinit var filterCompressChip: TextView
     private lateinit var modePickerRow: LinearLayout
+    private lateinit var modeBar: LinearLayout
     private lateinit var activeModeButtonText: TextView
     private val modeChipViews = mutableMapOf<EditMode, LinearLayout>()
     private val modeChipIcons = mutableMapOf<EditMode, ImageView>()
     private val modeChipLabels = mutableMapOf<EditMode, TextView>()
+    private val railModeContainers = mutableMapOf<EditMode, FrameLayout>()
+    private val railModeIcons = mutableMapOf<EditMode, ImageView>()
+    private val railModeLabels = mutableMapOf<EditMode, TextView>()
+    private val undoButtons = mutableListOf<View>()
 
     // Contextual panels
     private lateinit var trimPanel: LinearLayout
@@ -194,6 +209,7 @@ class MainActivity : AppCompatActivity() {
 
     // Trim controls
     private lateinit var timelineTrimView: TimelineTrimView
+    private lateinit var removedSegmentsCaption: TextView
     private lateinit var trimActionRow: LinearLayout
     private lateinit var liveTimeText: TextView
 
@@ -294,6 +310,7 @@ class MainActivity : AppCompatActivity() {
             }
             selectedVideos.clear()
             selectedVideos.addAll(uris)
+            removedSegments.clear()
             hasUserRange = false
             timeFilterEnabled = false
             cropFilterEnabled = false
@@ -316,6 +333,7 @@ class MainActivity : AppCompatActivity() {
         if (saved && uri != null) {
             selectedVideos.clear()
             selectedVideos.add(uri)
+            removedSegments.clear()
             hasUserRange = false
             timeFilterEnabled = false
             cropFilterEnabled = false
@@ -775,6 +793,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
         trimPanel.addView(timelineTrimView)
+        removedSegmentsCaption = TextView(this).apply {
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 11f
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            setPadding(4.dp(), 2.dp(), 4.dp(), 0)
+            visibility = View.GONE
+        }
+        trimPanel.addView(removedSegmentsCaption)
         contentLayout.addView(trimPanel)
 
         // 2B. CROP PANEL
@@ -1090,9 +1117,10 @@ class MainActivity : AppCompatActivity() {
         compressPanel.addView(compressActionRow)
         contentLayout.addView(compressPanel)
 
-        // 3. Bottom Mode Bar (6 modes + 4 combined filter chips)
-        val modeBar = LinearLayout(this).apply {
+        // 3. Legacy mode/filter containers kept hidden; exposed via collapsible vertical side rail
+        modeBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1238,6 +1266,13 @@ class MainActivity : AppCompatActivity() {
         mainUiLayout.addView(contentLayout)
         rootStack.addView(mainUiLayout)
 
+        sideRailHandle = buildSideRailHandle(dp)
+        rootStack.addView(sideRailHandle)
+
+        sideRailOverlay = buildSideRailOverlay(dp)
+        sideRailOverlay.visibility = View.GONE
+        rootStack.addView(sideRailOverlay)
+
         mainMenuOverlay = buildMainMenuOverlay(dp)
         mainMenuOverlay.visibility = View.GONE
         rootStack.addView(mainMenuOverlay)
@@ -1256,6 +1291,8 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         hideMainMenu()
                     }
+                } else if (::sideRailOverlay.isInitialized && sideRailOverlay.visibility == View.VISIBLE) {
+                    hideSideRail()
                 } else if (isFullscreen) {
                     exitFullscreen()
                 } else {
@@ -1284,6 +1321,333 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun buildSideRailHandle(dp: Float): FrameLayout {
+        fun Int.dp() = (this * dp).toInt()
+        val handleBg = GradientDrawable().apply {
+            setColor(appliedTheme.bar)
+            cornerRadii = floatArrayOf(
+                16.dp().toFloat(), 16.dp().toFloat(),
+                0f, 0f,
+                0f, 0f,
+                16.dp().toFloat(), 16.dp().toFloat()
+            )
+            setStroke(1.dp(), appliedTheme.borderAccent)
+        }
+        return FrameLayout(this).apply {
+            background = handleBg
+            elevation = 8f * dp
+            contentDescription = getString(R.string.rail_expand_desc)
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(
+                28.dp(),
+                84.dp(),
+                Gravity.END or Gravity.CENTER_VERTICAL
+            )
+            setOnClickListener { showSideRail() }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_chevron_left)
+                imageTintList = ColorStateList.valueOf(appliedTheme.accentLight)
+                layoutParams = FrameLayout.LayoutParams(20.dp(), 20.dp(), Gravity.CENTER)
+            })
+        }
+    }
+
+    private fun buildSideRailOverlay(dp: Float): FrameLayout {
+        fun Int.dp() = (this * dp).toInt()
+
+        val overlay = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.parseColor("#44000000"))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { hideSideRail() }
+        }
+
+        val railBg = GradientDrawable().apply {
+            setColor(appliedTheme.bar)
+            cornerRadii = floatArrayOf(
+                18.dp().toFloat(), 18.dp().toFloat(),
+                0f, 0f,
+                0f, 0f,
+                18.dp().toFloat(), 18.dp().toFloat()
+            )
+            setStroke(1.dp(), appliedTheme.borderAccent)
+        }
+
+        val railOuter = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = railBg
+            elevation = 12f * dp
+            isClickable = true
+            isFocusable = true
+            setPadding(6.dp(), 8.dp(), 6.dp(), 8.dp())
+            layoutParams = FrameLayout.LayoutParams(
+                74.dp(),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.END or Gravity.CENTER_VERTICAL
+            )
+        }
+
+        // Collapse chevron at top
+        val collapseBtn = FrameLayout(this).apply {
+            contentDescription = getString(R.string.rail_collapse_desc)
+            setPadding(0, 4.dp(), 0, 6.dp())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                34.dp()
+            ).apply { bottomMargin = 2.dp() }
+            setOnClickListener { hideSideRail() }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_chevron_right)
+                imageTintList = ColorStateList.valueOf(appliedTheme.accentLight)
+                layoutParams = FrameLayout.LayoutParams(22.dp(), 22.dp(), Gravity.CENTER)
+            })
+        }
+        railOuter.addView(collapseBtn)
+        railOuter.addView(makeMenuDivider(dp))
+
+        val railScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        sideRailPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 6.dp(), 0, 4.dp())
+        }
+
+        EditMode.entries.forEach { mode ->
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(2.dp(), 4.dp(), 2.dp(), 5.dp())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 3.dp() }
+                setOnClickListener {
+                    switchEditMode(mode)
+                    hideSideRail()
+                }
+            }
+            val iconCircle = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(38.dp(), 38.dp()).apply {
+                    bottomMargin = 2.dp()
+                }
+            }
+            val iconImg = ImageView(this).apply {
+                setImageResource(mode.iconRes)
+                layoutParams = FrameLayout.LayoutParams(19.dp(), 19.dp(), Gravity.CENTER)
+            }
+            iconCircle.addView(iconImg)
+            val label = TextView(this).apply {
+                text = getString(mode.shortRes)
+                textSize = 9.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            item.addView(iconCircle)
+            item.addView(label)
+            railModeContainers[mode] = iconCircle
+            railModeIcons[mode] = iconImg
+            railModeLabels[mode] = label
+            sideRailPanel.addView(item)
+        }
+
+        sideRailPanel.addView(makeMenuDivider(dp))
+
+        railFiltersBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(2.dp(), 6.dp(), 2.dp(), 4.dp())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 2.dp() }
+            setOnClickListener { toggleRailFilters() }
+        }
+        val filterCircle = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(appliedTheme.chip)
+                setStroke(1.dp(), appliedTheme.borderAccent)
+            }
+            layoutParams = LinearLayout.LayoutParams(38.dp(), 38.dp()).apply {
+                bottomMargin = 2.dp()
+            }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_filters)
+                imageTintList = ColorStateList.valueOf(Color.WHITE)
+                layoutParams = FrameLayout.LayoutParams(18.dp(), 18.dp(), Gravity.CENTER)
+            })
+        }
+        railFiltersLabel = TextView(this).apply {
+            text = getString(R.string.rail_filters_label)
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#CBD5E1"))
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        railFiltersBtn.addView(filterCircle)
+        railFiltersBtn.addView(railFiltersLabel)
+        sideRailPanel.addView(railFiltersBtn)
+
+        railScroll.addView(sideRailPanel)
+        railOuter.addView(railScroll)
+
+        // Pop-out filters card positioned to the left of the expanded rail
+        val popupBg = GradientDrawable().apply {
+            setColor(appliedTheme.card)
+            cornerRadius = 16.dp().toFloat()
+            setStroke(1.dp(), appliedTheme.borderAccent)
+        }
+        railFiltersPopup = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = popupBg
+            elevation = 12f * dp
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setPadding(12.dp(), 10.dp(), 12.dp(), 10.dp())
+            layoutParams = FrameLayout.LayoutParams(
+                172.dp(),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.END or Gravity.CENTER_VERTICAL
+            ).apply {
+                marginEnd = 82.dp()
+            }
+        }
+        railFiltersPopup.addView(TextView(this).apply {
+            text = getString(R.string.rail_filters_title)
+            setTextColor(appliedTheme.accentLight)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(2.dp(), 0, 2.dp(), 8.dp())
+        })
+
+        // Re-parent existing filter chips into the pop-out vertical card
+        fun moveChipToPopup(chip: TextView) {
+            (chip.parent as? ViewGroup)?.removeView(chip)
+            chip.textSize = 12.5f
+            chip.setPadding(10.dp(), 8.dp(), 10.dp(), 8.dp())
+            chip.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 6.dp() }
+            railFiltersPopup.addView(chip)
+        }
+        moveChipToPopup(filterTimeChip)
+        moveChipToPopup(filterCropChip)
+        moveChipToPopup(filterSilenceChip)
+        moveChipToPopup(filterCompressChip)
+
+        overlay.addView(railFiltersPopup)
+        overlay.addView(railOuter)
+        return overlay
+    }
+
+    private fun toggleRailFilters() {
+        isRailFiltersExpanded = !isRailFiltersExpanded
+        if (::railFiltersPopup.isInitialized) {
+            railFiltersPopup.visibility = if (isRailFiltersExpanded) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun showSideRail() {
+        hideMainMenu()
+        if (!::sideRailOverlay.isInitialized) return
+        val dp = resources.displayMetrics.density
+        val maxH = (resources.displayMetrics.heightPixels - mainUiLayout.paddingTop - mainUiLayout.paddingBottom - (24 * dp).toInt()).coerceAtLeast((180 * dp).toInt())
+        val railOuter = sideRailOverlay.getChildAt(1)
+        val lp = railOuter.layoutParams as FrameLayout.LayoutParams
+        lp.height = FrameLayout.LayoutParams.WRAP_CONTENT
+        lp.rightMargin = mainUiLayout.paddingRight
+        railOuter.layoutParams = lp
+        if (::sideRailPanel.isInitialized) {
+            val scrollParent = sideRailPanel.parent as? ScrollView
+            scrollParent?.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        (railFiltersPopup.layoutParams as? FrameLayout.LayoutParams)?.let { plp ->
+            plp.marginEnd = mainUiLayout.paddingRight + (82 * dp).toInt()
+            railFiltersPopup.layoutParams = plp
+        }
+        isRailFiltersExpanded = false
+        railFiltersPopup.visibility = View.GONE
+        refreshSideRailUi()
+        sideRailHandle.visibility = View.GONE
+        sideRailOverlay.visibility = View.VISIBLE
+        if (maxH > 0) {
+            railOuter.post {
+                if (railOuter.height > maxH) {
+                    val constrained = railOuter.layoutParams as FrameLayout.LayoutParams
+                    constrained.height = maxH
+                    railOuter.layoutParams = constrained
+                }
+            }
+        }
+    }
+
+    private fun hideSideRail() {
+        isRailFiltersExpanded = false
+        if (::railFiltersPopup.isInitialized) {
+            railFiltersPopup.visibility = View.GONE
+        }
+        if (::sideRailOverlay.isInitialized) {
+            sideRailOverlay.visibility = View.GONE
+        }
+        if (::sideRailHandle.isInitialized && !isFullscreen) {
+            sideRailHandle.visibility = View.VISIBLE
+        }
+    }
+
+    private fun refreshSideRailUi() {
+        val dp = resources.displayMetrics.density
+        EditMode.entries.forEach { mode ->
+            val selected = mode == currentMode
+            val circle = railModeContainers[mode] ?: return@forEach
+            val icon = railModeIcons[mode] ?: return@forEach
+            val label = railModeLabels[mode] ?: return@forEach
+            circle.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (selected) appliedTheme.primary else appliedTheme.chip)
+                setStroke((1 * dp).toInt(), if (selected) appliedTheme.accentLight else appliedTheme.border)
+            }
+            icon.imageTintList = ColorStateList.valueOf(if (selected) Color.WHITE else Color.parseColor("#CBD5E1"))
+            label.setTextColor(if (selected) appliedTheme.accentLight else Color.parseColor("#94A3B8"))
+        }
+        val activeCount = listOf(
+            timeFilterEnabled,
+            cropFilterEnabled && currentCropConfig().isActive(),
+            silenceFilterEnabled,
+            compressFilterEnabled
+        ).count { it }
+        if (::railFiltersLabel.isInitialized) {
+            railFiltersLabel.text = if (activeCount > 0) {
+                getString(R.string.rail_filters_count, activeCount)
+            } else {
+                getString(R.string.rail_filters_label)
+            }
+            railFiltersLabel.setTextColor(if (activeCount > 0) appliedTheme.accentLight else Color.parseColor("#CBD5E1"))
+        }
     }
 
     private fun buildMainMenuOverlay(dp: Float): FrameLayout {
@@ -1571,6 +1935,7 @@ class MainActivity : AppCompatActivity() {
         if (mainMenuOverlay.visibility == View.VISIBLE) {
             hideMainMenu()
         } else {
+            hideSideRail()
             renderMainMenuRoot()
             val dp = resources.displayMetrics.density
             val topBarBottom = mainUiLayout.paddingTop + topBar.height
@@ -1706,15 +2071,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        row.addView(makeIconActionBtn(R.drawable.ic_mark_start, R.string.mark_start_now, 52) {
+        row.addView(makeIconActionBtn(R.drawable.ic_mark_start, R.string.mark_start_now, 42) {
             markStartFromPlayback()
         })
-        row.addView(makeIconActionBtn(R.drawable.ic_mark_end, R.string.mark_end_now, 52) {
+        row.addView(makeIconActionBtn(R.drawable.ic_mark_end, R.string.mark_end_now, 42) {
             markEndFromPlayback()
         })
-        row.addView(makeIconActionBtn(R.drawable.ic_clock, R.string.exact_time_dialog_title, 44) {
+        row.addView(makeIconActionBtn(R.drawable.ic_clock, R.string.exact_time_dialog_title, 38) {
             showExactTimeDialog()
         })
+        row.addView(makeIconActionBtn(R.drawable.ic_remove_segment, R.string.remove_segment_action, 38) {
+            removeMarkedSegment()
+        })
+        val undoBtn = makeIconActionBtn(R.drawable.ic_undo, R.string.undo_removed_segment, 38) {
+            undoLastRemovedSegment()
+        }.apply {
+            alpha = if (removedSegments.isEmpty()) 0.4f else 1.0f
+            isEnabled = removedSegments.isNotEmpty()
+        }
+        undoButtons.add(undoBtn)
+        row.addView(undoBtn)
 
         val generateBg = GradientDrawable().apply {
             setColor(appliedTheme.primary)
@@ -1724,18 +2100,19 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = generateBg
-            setPadding(10.dp(), 6.dp(), 10.dp(), 6.dp())
+            setPadding(8.dp(), 6.dp(), 8.dp(), 6.dp())
             layoutParams = LinearLayout.LayoutParams(0, 36.dp(), 1f)
             setOnClickListener { triggerTrimAction() }
         }
         generateBtn.addView(TextView(this).apply {
             text = getString(R.string.btn_generate_video)
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         })
         row.addView(generateBtn)
 
@@ -1878,6 +2255,10 @@ class MainActivity : AppCompatActivity() {
         player?.playWhenReady = wasPlaying
 
         fullscreenSpeedBtn.text = formatSpeedShort(currentSpeed)
+        hideSideRail()
+        if (::sideRailHandle.isInitialized) {
+            sideRailHandle.visibility = View.GONE
+        }
         fullscreenContainer.visibility = View.VISIBLE
         mainUiLayout.visibility = View.GONE
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -1907,6 +2288,9 @@ class MainActivity : AppCompatActivity() {
 
         fullscreenContainer.visibility = View.GONE
         mainUiLayout.visibility = View.VISIBLE
+        if (::sideRailHandle.isInitialized) {
+            sideRailHandle.visibility = View.VISIBLE
+        }
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
         previewWrapper.post { updatePlayerAspectLayout() }
@@ -2455,8 +2839,9 @@ class MainActivity : AppCompatActivity() {
             modeChipLabels[m]?.setTextColor(if (selected) Color.WHITE else Color.parseColor("#94A3B8"))
         }
 
-        trimActionRow.visibility = if (mode == EditMode.TRIM) View.VISIBLE else View.GONE
-        trimPanel.visibility = if (mode == EditMode.TRIM) View.VISIBLE else View.GONE
+        val isCutMode = mode == EditMode.TRIM || mode == EditMode.REMOVE
+        trimActionRow.visibility = if (isCutMode) View.VISIBLE else View.GONE
+        trimPanel.visibility = if (isCutMode) View.VISIBLE else View.GONE
         cropPanel.visibility = if (mode == EditMode.CROP) View.VISIBLE else View.GONE
         mergePanel.visibility = if (mode == EditMode.MERGE) View.VISIBLE else View.GONE
         silencePanel.visibility = if (mode == EditMode.SILENCE) View.VISIBLE else View.GONE
@@ -2482,7 +2867,9 @@ class MainActivity : AppCompatActivity() {
         if (mode == EditMode.COMPRESS) {
             refreshCompressPanelUi()
         }
+        updateRemovedSegmentsUi()
         updateActiveFiltersUi()
+        refreshSideRailUi()
         refreshCounterNow()
         previewWrapper.post { updatePlayerAspectLayout() }
     }
@@ -2504,6 +2891,7 @@ class MainActivity : AppCompatActivity() {
         styleChip(filterCropChip, R.string.active_filter_crop, cropFilterEnabled && currentCropConfig().isActive())
         styleChip(filterSilenceChip, R.string.active_filter_silence, silenceFilterEnabled)
         styleChip(filterCompressChip, R.string.active_filter_compress, compressFilterEnabled)
+        refreshSideRailUi()
     }
 
     private fun applyOrientationLayout(orientation: Int) {
@@ -2512,7 +2900,7 @@ class MainActivity : AppCompatActivity() {
         fun Int.dp() = (this * dp).toInt()
 
         topBar.setPadding(8.dp(), if (isLandscape) 4.dp() else 6.dp(), 4.dp(), if (isLandscape) 4.dp() else 6.dp())
-        contentLayout.setPadding(if (isLandscape) 6.dp() else 8.dp(), if (isLandscape) 4.dp() else 6.dp(), if (isLandscape) 6.dp() else 8.dp(), if (isLandscape) 4.dp() else 6.dp())
+        contentLayout.setPadding(if (isLandscape) 6.dp() else 8.dp(), if (isLandscape) 4.dp() else 6.dp(), if (isLandscape) 34.dp() else 14.dp(), if (isLandscape) 4.dp() else 6.dp())
 
         val cardPadH = if (isLandscape) 6.dp() else 8.dp()
         val cardPadV = if (isLandscape) 4.dp() else 6.dp()
@@ -2535,31 +2923,11 @@ class MainActivity : AppCompatActivity() {
         }
         timelineTrimView.setCompact(isLandscape)
 
-        val filterH = if (isLandscape) 21.dp() else 24.dp()
-        for (i in 0 until activeFiltersRow.childCount) {
-            activeFiltersRow.getChildAt(i)?.layoutParams?.height = filterH
-        }
-        activeFiltersRow.requestLayout()
+        modeBar.visibility = View.GONE
+        modePickerRow.visibility = View.GONE
 
-        modePickerRow.visibility = if (isLandscape) View.GONE else View.VISIBLE
-
-        EditMode.entries.forEach { mode ->
-            val chip = modeChipViews[mode] ?: return@forEach
-            val icon = modeChipIcons[mode] ?: return@forEach
-            chip.orientation = if (isLandscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            chip.setPadding(1.dp(), if (isLandscape) 4.dp() else 5.dp(), 1.dp(), if (isLandscape) 4.dp() else 5.dp())
-            icon.layoutParams = LinearLayout.LayoutParams(
-                if (isLandscape) 13.dp() else 15.dp(),
-                if (isLandscape) 13.dp() else 15.dp()
-            ).apply {
-                if (isLandscape) {
-                    marginEnd = 3.dp()
-                    bottomMargin = 0
-                } else {
-                    marginEnd = 0
-                    bottomMargin = 2.dp()
-                }
-            }
+        if (::sideRailHandle.isInitialized && !isFullscreen) {
+            sideRailHandle.visibility = if (sideRailOverlay.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
 
         previewWrapper.post { updatePlayerAspectLayout() }
@@ -2769,6 +3137,20 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawLine(w * 0.12f, h / 2f, w * 0.24f, h / 2f, handlePaint)
                     canvas.drawLine(w * 0.88f, h / 2f, w * 0.76f, h / 2f, handlePaint)
                 }
+                EditMode.REMOVE -> {
+                    val removePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.parseColor("#EF5350")
+                        style = Paint.Style.FILL
+                    }
+                    canvas.drawRoundRect(barRect, r, r, accentPaint)
+                    canvas.drawRect(w * 0.22f, padY, w * 0.40f, h - padY, removePaint)
+                    canvas.drawRect(w * 0.62f, padY, w * 0.78f, h - padY, removePaint)
+                    canvas.drawRoundRect(barRect, r, r, borderPaint)
+                    canvas.drawCircle(w * 0.22f, h / 2f, 3f * dp, handlePaint)
+                    canvas.drawCircle(w * 0.40f, h / 2f, 3f * dp, handlePaint)
+                    canvas.drawCircle(w * 0.62f, h / 2f, 3f * dp, handlePaint)
+                    canvas.drawCircle(w * 0.78f, h / 2f, 3f * dp, handlePaint)
+                }
             }
         }
     }
@@ -2819,6 +3201,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             currentVideoAspectRatio = DEFAULT_VIDEO_RATIO
         }
+        timelineTrimView.setRemovedRanges(removedSegments)
+        updateRemovedSegmentsUi()
         updateMergePreview()
         rebuildMergeOrderList()
         updateActiveFiltersUi()
@@ -2981,10 +3365,87 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, getString(R.string.toast_marked_end, formatMinSecCs(pos)), Toast.LENGTH_SHORT).show()
     }
 
+    private fun removeMarkedSegment() {
+        if (selectedVideos.isEmpty()) {
+            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val segStart = timelineTrimView.startMs
+        val segEnd = timelineTrimView.endMs
+        if (segEnd - segStart < SegmentRemover.MIN_SEGMENT_MS) {
+            Toast.makeText(this, getString(R.string.toast_invalid_time), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val candidate = removedSegments + (segStart to segEnd)
+        val remainingMs = SegmentRemover.computeFinalDurationMs(
+            durationMs = currentDurationMs,
+            removedRanges = candidate
+        )
+        if (remainingMs < SegmentRemover.MIN_SEGMENT_MS) {
+            Toast.makeText(this, getString(R.string.toast_cannot_remove_all), Toast.LENGTH_SHORT).show()
+            return
+        }
+        removedSegments.add(segStart to segEnd)
+        // Reset outer handles so user can keep marking additional inner segments
+        hasUserRange = false
+        timeFilterEnabled = false
+        timelineTrimView.updateRange(0L, currentDurationMs, notify = false)
+        timelineTrimView.setRemovedRanges(removedSegments)
+        updateRemovedSegmentsUi()
+        updateActiveFiltersUi()
+        refreshCounterNow()
+        Toast.makeText(
+            this,
+            getString(R.string.toast_segment_removed, formatMinSecCs(segStart), formatMinSecCs(segEnd)),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun undoLastRemovedSegment() {
+        if (removedSegments.isEmpty()) return
+        removedSegments.removeAt(removedSegments.lastIndex)
+        timelineTrimView.setRemovedRanges(removedSegments)
+        updateRemovedSegmentsUi()
+        refreshCounterNow()
+        Toast.makeText(this, getString(R.string.toast_segment_restored), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateRemovedSegmentsUi() {
+        val count = SegmentRemover.normalizeRemovedRanges(currentDurationMs, removedSegments).size
+        val hasItems = removedSegments.isNotEmpty()
+        undoButtons.forEach { btn ->
+            btn.alpha = if (hasItems) 1.0f else 0.4f
+            btn.isEnabled = hasItems
+        }
+        if (::removedSegmentsCaption.isInitialized) {
+            if (count > 0) {
+                val finalMs = SegmentRemover.computeFinalDurationMs(
+                    durationMs = currentDurationMs,
+                    removedRanges = removedSegments,
+                    rangeStartMs = if (timeFilterEnabled) timelineTrimView.startMs else 0L,
+                    rangeEndMs = if (timeFilterEnabled) timelineTrimView.endMs else null
+                )
+                removedSegmentsCaption.text = getString(
+                    R.string.removed_segments_summary,
+                    count,
+                    formatMinSecCs(finalMs)
+                )
+                removedSegmentsCaption.visibility = View.VISIBLE
+            } else if (currentMode == EditMode.REMOVE) {
+                removedSegmentsCaption.text = getString(R.string.remove_mode_hint)
+                removedSegmentsCaption.visibility = View.VISIBLE
+            } else {
+                removedSegmentsCaption.visibility = View.GONE
+            }
+        }
+    }
+
     private fun triggerTrimAction() {
         val firstVideo = selectedVideos.firstOrNull()
         if (firstVideo == null) {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+        } else if (removedSegments.isNotEmpty()) {
+            performRemoveSegments(firstVideo)
         } else {
             performTrim(firstVideo)
         }
@@ -3000,7 +3461,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildLiveCounterText(currentPosMs: Long): String {
-        return if (currentMode == EditMode.TRIM) {
+        return if (removedSegments.isNotEmpty()) {
+            val finalDur = SegmentRemover.computeFinalDurationMs(
+                durationMs = currentDurationMs,
+                removedRanges = removedSegments,
+                rangeStartMs = if (timeFilterEnabled) timelineTrimView.startMs else 0L,
+                rangeEndMs = if (timeFilterEnabled) timelineTrimView.endMs else null
+            )
+            getString(R.string.cut_duration_counter, formatMinSecCs(currentPosMs), formatMinSecCs(finalDur))
+        } else if (currentMode == EditMode.TRIM) {
             val selectionDur = (timelineTrimView.endMs - timelineTrimView.startMs).coerceAtLeast(0L)
             val elapsedFromCut = (currentPosMs - timelineTrimView.startMs).coerceIn(0L, selectionDur)
             getString(R.string.cut_duration_counter, formatMinSecCs(elapsedFromCut), formatMinSecCs(selectionDur))
@@ -3053,6 +3522,7 @@ class MainActivity : AppCompatActivity() {
             if (sharedUri != null) {
                 selectedVideos.clear()
                 selectedVideos.add(sharedUri)
+                removedSegments.clear()
                 hasUserRange = false
                 timeFilterEnabled = false
                 cropFilterEnabled = false
@@ -3218,6 +3688,21 @@ class MainActivity : AppCompatActivity() {
         startProcessingService(intent, getString(R.string.status_compressing))
     }
 
+    private fun performRemoveSegments(uri: Uri) {
+        val flat = LongArray(removedSegments.size * 2)
+        removedSegments.forEachIndexed { idx, (s, e) ->
+            flat[idx * 2] = s
+            flat[idx * 2 + 1] = e
+        }
+        val intent = Intent(this, VideoProcessingService::class.java).apply {
+            action = VideoProcessingService.ACTION_REMOVE_SEGMENTS
+            putExtra(VideoProcessingService.EXTRA_URI, uri.toString())
+            putExtra(VideoProcessingService.EXTRA_REMOVED_RANGES, flat)
+            attachCombinedExtras(this)
+        }
+        startProcessingService(intent, getString(R.string.status_removing_segments))
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -3277,6 +3762,12 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(KEY_CROP_ENABLED, cropFilterEnabled)
         outState.putBoolean(KEY_SILENCE_ENABLED, silenceFilterEnabled)
         outState.putBoolean(KEY_COMPRESS_ENABLED, compressFilterEnabled)
+        val flat = LongArray(removedSegments.size * 2)
+        removedSegments.forEachIndexed { idx, (s, e) ->
+            flat[idx * 2] = s
+            flat[idx * 2 + 1] = e
+        }
+        outState.putLongArray(KEY_REMOVED_RANGES, flat)
     }
 
     private fun restoreSavedState(state: Bundle) {
@@ -3297,6 +3788,18 @@ class MainActivity : AppCompatActivity() {
         val startMs = state.getLong(KEY_START_MS, 0L)
         val endMs = state.getLong(KEY_END_MS, currentDurationMs)
 
+        removedSegments.clear()
+        val savedRanges = state.getLongArray(KEY_REMOVED_RANGES)
+        if (savedRanges != null && savedRanges.size >= 2) {
+            var i = 0
+            while (i + 1 < savedRanges.size) {
+                val s = savedRanges[i]
+                val e = savedRanges[i + 1]
+                if (e > s) removedSegments.add(s to e)
+                i += 2
+            }
+        }
+
         val savedCropPreset = state.getInt(KEY_CROP_PRESET, CropPreset.ORIGINAL.ordinal)
             .coerceIn(0, CropPreset.entries.lastIndex)
         val cL = state.getFloat(KEY_CROP_L, 5f)
@@ -3314,6 +3817,7 @@ class MainActivity : AppCompatActivity() {
         speedBtnText.text = formatSpeedShort(currentSpeed)
         fullscreenSpeedBtn.text = formatSpeedShort(currentSpeed)
         timelineTrimView.setDurationAndRange(currentDurationMs, startMs, endMs)
+        timelineTrimView.setRemovedRanges(removedSegments)
 
         val modeIdx = state.getInt(KEY_MODE, 0)
         switchEditMode(EditMode.entries.getOrElse(modeIdx) { EditMode.TRIM })

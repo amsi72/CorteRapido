@@ -47,4 +47,37 @@ class CorteRapidoUnitTest {
         assertEquals("0 B", CompressionPrefs.formatBytes(-10L))
         assertTrue(CompressionPrefs.formatBytes(2L * 1024L * 1024L).contains("MB"))
     }
+
+    @Test
+    fun segmentRemoverNormalizesAndComputesKeptSegments() {
+        val kept = SegmentRemover.computeKeptSegments(
+            durationMs = 60_000L,
+            removedRanges = listOf(10_000L to 20_000L, 18_000L to 25_000L, 40_000L to 45_000L)
+        )
+        assertEquals(
+            listOf(0L to 10_000L, 25_000L to 40_000L, 45_000L to 60_000L),
+            kept
+        )
+        assertEquals(40_000L, SegmentRemover.computeFinalDurationMs(60_000L, listOf(10_000L to 20_000L, 18_000L to 25_000L, 40_000L to 45_000L)))
+
+        val edgeCut = SegmentRemover.computeKeptSegments(
+            durationMs = 30_000L,
+            removedRanges = listOf(0L to 5_000L, 25_000L to 35_000L)
+        )
+        assertEquals(listOf(5_000L to 25_000L), edgeCut)
+
+        val fullCut = SegmentRemover.computeKeptSegments(
+            durationMs = 10_000L,
+            removedRanges = listOf(0L to 10_000L)
+        )
+        assertTrue(fullCut.isEmpty())
+
+        val clippedRange = SegmentRemover.computeKeptSegments(
+            durationMs = 60_000L,
+            removedRanges = listOf(10_000L to 20_000L),
+            rangeStartMs = 5_000L,
+            rangeEndMs = 30_000L
+        )
+        assertEquals(listOf(5_000L to 10_000L, 20_000L to 30_000L), clippedRange)
+    }
 }

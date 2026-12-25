@@ -21,6 +21,7 @@ class TimelineTrimView(context: Context) : View(context) {
     var endMs: Long = 30_000L
         private set
     private var playheadMs: Long = 0L
+    private var removedRanges: List<Pair<Long, Long>> = emptyList()
 
     var onRangeChanged: ((startMs: Long, endMs: Long, fromUser: Boolean) -> Unit)? = null
 
@@ -60,6 +61,33 @@ class TimelineTrimView(context: Context) : View(context) {
     private val activeTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#0F1722")
         style = Paint.Style.FILL
+    }
+    private val keptSegmentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#1B4978")
+        style = Paint.Style.FILL
+    }
+    private val removedFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#99EF5350")
+        style = Paint.Style.FILL
+    }
+    private val removedStripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CCF44336")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * dp
+    }
+    private val removedBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#EF5350")
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f * dp
+    }
+    private val magnetJointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#42A5F5")
+        style = Paint.Style.FILL
+    }
+    private val magnetLinkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f * dp
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#CBD5E1")
@@ -110,6 +138,13 @@ class TimelineTrimView(context: Context) : View(context) {
         }
     }
 
+    fun setRemovedRanges(ranges: List<Pair<Long, Long>>) {
+        removedRanges = SegmentRemover.normalizeRemovedRanges(durationMs, ranges)
+        invalidate()
+    }
+
+    fun getRemovedRanges(): List<Pair<Long, Long>> = removedRanges
+
     fun updatePlayhead(currentMs: Long) {
         playheadMs = currentMs.coerceIn(0L, durationMs)
         invalidate()
@@ -148,7 +183,40 @@ class TimelineTrimView(context: Context) : View(context) {
         canvas.drawRoundRect(trackRect, cornerRadius, cornerRadius, outerTrackPaint)
 
         val activeRect = RectF(startX, trackTop, endX, trackBottom)
-        canvas.drawRect(activeRect, activeTrackPaint)
+        if (removedRanges.isNotEmpty()) {
+            canvas.drawRect(activeRect, keptSegmentPaint)
+            val stripeSpacing = 7f * dp
+            for ((remStart, remEnd) in removedRanges) {
+                val rLeft = msToX(remStart)
+                val rRight = msToX(remEnd)
+                if (rRight <= rLeft + 1f) continue
+                val remRect = RectF(rLeft, trackTop, rRight, trackBottom)
+                canvas.save()
+                canvas.clipRect(remRect)
+                canvas.drawRect(remRect, removedFillPaint)
+                var sx = rLeft - trackHeight
+                while (sx < rRight + trackHeight) {
+                    canvas.drawLine(sx, trackBottom, sx + trackHeight, trackTop, removedStripePaint)
+                    sx += stripeSpacing
+                }
+                canvas.restore()
+                canvas.drawRect(remRect, removedBorderPaint)
+
+                // Draw compact magnetic joint markers at edges where kept parts rejoin
+                val jointR = 4.5f * dp
+                val midY = (trackTop + trackBottom) / 2f
+                if (rLeft > startX + 2f * dp) {
+                    canvas.drawCircle(rLeft, midY, jointR, magnetJointPaint)
+                    canvas.drawCircle(rLeft, midY, jointR * 0.48f, magnetLinkPaint)
+                }
+                if (rRight < endX - 2f * dp) {
+                    canvas.drawCircle(rRight, midY, jointR, magnetJointPaint)
+                    canvas.drawCircle(rRight, midY, jointR * 0.48f, magnetLinkPaint)
+                }
+            }
+        } else {
+            canvas.drawRect(activeRect, activeTrackPaint)
+        }
         canvas.drawRoundRect(trackRect, cornerRadius, cornerRadius, borderPaint)
 
         val playX = msToX(playheadMs)
@@ -176,7 +244,17 @@ class TimelineTrimView(context: Context) : View(context) {
         canvas.drawRoundRect(previewRect, cornerRadius, cornerRadius, newVideoFillPaint)
         canvas.drawRoundRect(previewRect, cornerRadius, cornerRadius, borderPaint)
 
-        val clipSec = (endMs - startMs) / 1000.0
+        val finalDurationMs = if (removedRanges.isNotEmpty()) {
+            SegmentRemover.computeFinalDurationMs(
+                durationMs = durationMs,
+                removedRanges = removedRanges,
+                rangeStartMs = startMs,
+                rangeEndMs = endMs
+            )
+        } else {
+            (endMs - startMs).coerceAtLeast(0L)
+        }
+        val clipSec = finalDurationMs / 1000.0
         val label = if (pRight - pLeft >= 125f * dp) {
             String.format("Novo vídeo! (%.1fs)", clipSec)
         } else {

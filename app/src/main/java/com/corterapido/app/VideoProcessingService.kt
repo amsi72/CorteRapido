@@ -29,6 +29,7 @@ class VideoProcessingService : Service() {
         const val ACTION_SILENCE = "com.corterapido.app.ACTION_SILENCE"
         const val ACTION_SPLIT = "com.corterapido.app.ACTION_SPLIT"
         const val ACTION_COMPRESS = "com.corterapido.app.ACTION_COMPRESS"
+        const val ACTION_REMOVE_SEGMENTS = "com.corterapido.app.ACTION_REMOVE_SEGMENTS"
 
         const val EXTRA_URI = "extra_uri"
         const val EXTRA_URIS = "extra_uris"
@@ -43,6 +44,7 @@ class VideoProcessingService : Service() {
         const val EXTRA_REMOVE_SILENCE = "extra_remove_silence"
         const val EXTRA_APPLY_COMPRESS = "extra_apply_compress"
         const val EXTRA_SPLIT_SECONDS = "extra_split_seconds"
+        const val EXTRA_REMOVED_RANGES = "extra_removed_ranges"
 
         private const val CHANNEL_ID = "corte_rapido_processing"
         private const val NOTIF_ID = 7201
@@ -152,6 +154,7 @@ class VideoProcessingService : Service() {
                     ACTION_COMPRESS -> runCompressBatch(intent)
                     ACTION_MERGE -> runMerge(intent)
                     ACTION_SPLIT -> runSplit(intent)
+                    ACTION_REMOVE_SEGMENTS -> runRemoveSegments(intent)
                 }
             } finally {
                 isRunning = false
@@ -183,6 +186,20 @@ class VideoProcessingService : Service() {
         val startMs = intent.getLongExtra(EXTRA_START_MS, 0L).coerceAtLeast(0L)
         val endMs = intent.getLongExtra(EXTRA_END_MS, 0L)
         return if (endMs > startMs) startMs to endMs else startMs to null
+    }
+
+    private fun extractRemovedRanges(intent: Intent): List<Pair<Long, Long>> {
+        val raw = intent.getLongArrayExtra(EXTRA_REMOVED_RANGES) ?: return emptyList()
+        if (raw.size < 2) return emptyList()
+        val pairs = mutableListOf<Pair<Long, Long>>()
+        var i = 0
+        while (i + 1 < raw.size) {
+            val s = raw[i]
+            val e = raw[i + 1]
+            if (e > s) pairs.add(s to e)
+            i += 2
+        }
+        return pairs
     }
 
     private fun extractCompressionConfig(intent: Intent, forceCompress: Boolean = false): CompressionConfig? {
@@ -555,6 +572,64 @@ class VideoProcessingService : Service() {
         finalResult.onSuccess { count ->
             val folderLabel = StorageHelper.getFolderDisplayName(this)
             notifyListeners(getString(R.string.status_split_done, count, folderLabel), true, folderLabel)
+        }.onFailure { err ->
+            notifyListeners(getString(R.string.status_failed, err.localizedMessage ?: err.toString()), true, null)
+        }
+    }
+
+    private suspend fun runRemoveSegments(intent: Intent) {
+        val uri = Uri.parse(intent.getStringExtra(EXTRA_URI) ?: return)
+        val removedRanges = extractRemovedRanges(intent)
+        val (startMs, endMs) = extractTimeRange(intent)
+        val crop = extractCropConfig(intent)
+        val removeSilence = intent.getBooleanExtra(EXTRA_REMOVE_SILENCE, false)
+        val compression = extractCompressionConfig(intent)
+
+        val bytesBefore = StorageHelper.readFileSizeBytes(this, uri)
+        val fileName = if (compression != null) {
+            val plan = compression.resolveForVideo(this, uri)
+            StorageHelper.buildCompressedFileName(this, uri, compression, plan)
+        } else {
+            "sem_trechos_${System.currentTimeMillis()}.mp4"
+        }
+        val workFile = StorageHelper.prepareWorkFile(this, fileName)
+
+        notifyListeners(getString(R.string.status_removing_segments))
+        val remover = SegmentRemover(this)
+        val result = remover.removeSegments(
+            inputUri = uri,
+            outputPath = workFile.absolutePath,
+            removedRanges = removedRanges,
+            rangeStartMs = startMs,
+            rangeEndMs = endMs,
+            removeSilence = removeSilence,
+            cropConfig = crop,
+            compressionConfig = compression,
+            onProgress = { progress ->
+                val msg = getString(R.string.status_remove_segments_progress, progress)
+                updateNotification(msg, progress)
+                notifyListeners(msg)
+            }
+        )
+
+        val bytesAfter = if (result.isSuccess && workFile.exists()) workFile.length() else 0L
+        val finalResult = result.fold(
+            onSuccess = { StorageHelper.finalizeFileWithUri(this, workFile, fileName) },
+            onFailure = { err ->
+                try {
+                    if (workFile.exists()) workFile.delete()
+                } catch (_: Exception) {
+                }
+                Result.failure(err)
+            }
+        )
+        finalResult.onSuccess { saved ->
+            lastSavedUri = saved.contentUri
+            lastSavedLocalPath = saved.localFilePath
+            lastSourceUris = listOf(uri)
+            lastShouldOfferDeleteOriginal = compression?.deleteOriginalAfter == true
+            val extra = if (compression != null) buildSavingsSuffix(bytesBefore, bytesAfter) else ""
+            notifyListeners(getString(R.string.status_remove_segments_done, saved.displayPath) + extra, true, saved.displayPath)
         }.onFailure { err ->
             notifyListeners(getString(R.string.status_failed, err.localizedMessage ?: err.toString()), true, null)
         }
