@@ -73,6 +73,20 @@ class JogWheelView @JvmOverloads constructor(
     private var tickOffsetPx = 0f
     private var isDragging = false
     private var isPressedDown = false
+    private var activeHoldDir = 0
+    private var isHoldingEdge = false
+    private val defaultChevronColor = Color.argb(145, 200, 220, 240)
+
+    private val edgeHoldRunnable = object : Runnable {
+        override fun run() {
+            val dir = activeHoldDir
+            if (dir == 0 || !isHoldingEdge) return
+            tickOffsetPx += dir * tickSpacingPx
+            emitStepEvents(dir)
+            invalidate()
+            postDelayed(this, HOLD_REPEAT_INTERVAL_MS)
+        }
+    }
 
     private val vibrator: Vibrator? by lazy {
         try {
@@ -178,15 +192,17 @@ class JogWheelView @JvmOverloads constructor(
         canvas.drawRect(innerRect, leftFadePaint)
         canvas.drawRect(innerRect, rightFadePaint)
 
-        // Subtle left / right directional chevrons inside edges
+        // Subtle left / right directional chevrons inside edges (highlighted when held)
         val chevSize = (h * 0.16f).coerceIn(3.5f * density, 6f * density)
         val chevPad = 9f * density
+        chevronPaint.color = if (activeHoldDir == -1 && isHoldingEdge) accentColor else defaultChevronColor
         chevronPath.reset()
         chevronPath.moveTo(chevPad + chevSize * 0.65f, centerY - chevSize)
         chevronPath.lineTo(chevPad, centerY)
         chevronPath.lineTo(chevPad + chevSize * 0.65f, centerY + chevSize)
         canvas.drawPath(chevronPath, chevronPaint)
 
+        chevronPaint.color = if (activeHoldDir == 1 && isHoldingEdge) accentColor else defaultChevronColor
         chevronPath.reset()
         chevronPath.moveTo(w - chevPad - chevSize * 0.65f, centerY - chevSize)
         chevronPath.lineTo(w - chevPad, centerY)
@@ -214,6 +230,21 @@ class JogWheelView @JvmOverloads constructor(
         canvas.drawRoundRect(boundsRect, cornerRadiusPx, cornerRadiusPx, borderPaint)
     }
 
+    private fun edgeZoneWidthPx(): Float {
+        return (width * 0.22f).coerceIn(22f * density, 38f * density)
+    }
+
+    private fun stopEdgeHold() {
+        removeCallbacks(edgeHoldRunnable)
+        activeHoldDir = 0
+        isHoldingEdge = false
+    }
+
+    override fun onDetachedFromWindow() {
+        stopEdgeHold()
+        super.onDetachedFromWindow()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) return false
         when (event.actionMasked) {
@@ -225,12 +256,34 @@ class JogWheelView @JvmOverloads constructor(
                 isDragging = false
                 isPressedDown = true
                 onInteractionStart?.invoke()
+
+                val edgeDir = resolveEdgeZoneDirection(event.x, width.toFloat(), edgeZoneWidthPx())
+                if (edgeDir != 0) {
+                    activeHoldDir = edgeDir
+                    isHoldingEdge = true
+                    tickOffsetPx += edgeDir * tickSpacingPx
+                    emitStepEvents(edgeDir)
+                    removeCallbacks(edgeHoldRunnable)
+                    postDelayed(edgeHoldRunnable, HOLD_INITIAL_DELAY_MS)
+                } else {
+                    stopEdgeHold()
+                }
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - lastTouchX
                 lastTouchX = event.x
+                if (isHoldingEdge) {
+                    val zoneDir = resolveEdgeZoneDirection(event.x, width.toFloat(), edgeZoneWidthPx())
+                    if (zoneDir != activeHoldDir || abs(event.x - downTouchX) >= touchSlop * 2f) {
+                        stopEdgeHold()
+                        isDragging = true
+                        dragAccumPx = 0f
+                    } else {
+                        return true
+                    }
+                }
                 if (!isDragging && abs(event.x - downTouchX) >= touchSlop) {
                     isDragging = true
                 }
@@ -244,11 +297,15 @@ class JogWheelView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                val wasHoldEdge = isHoldingEdge
                 val wasDrag = isDragging
+                stopEdgeHold()
                 isDragging = false
                 isPressedDown = false
                 parent?.requestDisallowInterceptTouchEvent(false)
-                if (!wasDrag) {
+                if (wasHoldEdge) {
+                    performClick()
+                } else if (!wasDrag) {
                     val delta = if (event.x < width / 2f) -1 else 1
                     tickOffsetPx += delta * tickSpacingPx
                     emitStepEvents(delta)
@@ -258,6 +315,7 @@ class JogWheelView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                stopEdgeHold()
                 isDragging = false
                 isPressedDown = false
                 parent?.requestDisallowInterceptTouchEvent(false)
@@ -301,11 +359,24 @@ class JogWheelView @JvmOverloads constructor(
     }
 
     companion object {
+        internal const val HOLD_INITIAL_DELAY_MS = 220L
+        internal const val HOLD_REPEAT_INTERVAL_MS = 50L
+
         internal fun consumeDragSteps(accumulatedPx: Float, stepThresholdPx: Float): Pair<Int, Float> {
             if (stepThresholdPx <= 0f) return 0 to 0f
             val steps = (accumulatedPx / stepThresholdPx).toInt()
             val remainder = accumulatedPx - (steps * stepThresholdPx)
             return steps to remainder
+        }
+
+        internal fun resolveEdgeZoneDirection(x: Float, width: Float, zoneWidthPx: Float): Int {
+            if (width <= 0f || zoneWidthPx <= 0f) return 0
+            val clampedZone = zoneWidthPx.coerceAtMost(width * 0.45f)
+            return when {
+                x <= clampedZone -> -1
+                x >= width - clampedZone -> 1
+                else -> 0
+            }
         }
     }
 }

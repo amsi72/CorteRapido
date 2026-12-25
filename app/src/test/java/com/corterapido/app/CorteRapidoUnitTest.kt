@@ -108,4 +108,16 @@ class CorteRapidoUnitTest {
         assertEquals(0, s4)
         assertEquals(0f, r4, 0.001f)
     }
+
+    @Test
+    fun jogWheelEdgeZonesAndHoldTiming() {
+        assertEquals(220L, JogWheelView.HOLD_INITIAL_DELAY_MS)
+        assertEquals(50L, JogWheelView.HOLD_REPEAT_INTERVAL_MS)
+        assertEquals(-1, JogWheelView.resolveEdgeZoneDirection(10f, 300f, 40f))
+        assertEquals(-1, JogWheelView.resolveEdgeZoneDirection(40f, 300f, 40f))
+        assertEquals(0, JogWheelView.resolveEdgeZoneDirection(150f, 300f, 40f))
+        assertEquals(1, JogWheelView.resolveEdgeZoneDirection(260f, 300f, 40f))
+        assertEquals(1, JogWheelView.resolveEdgeZoneDirection(299f, 300f, 40f))
+        assertEquals(0, JogWheelView.resolveEdgeZoneDirection(10f, 0f, 40f))
+    }
 }
