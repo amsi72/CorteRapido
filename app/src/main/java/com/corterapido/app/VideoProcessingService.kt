@@ -83,6 +83,18 @@ class VideoProcessingService : Service() {
             synchronized(listeners) { listeners.remove(listener) }
         }
 
+        fun recordExternalSavedResult(
+            contentUri: Uri?,
+            localPath: String?,
+            sourceUris: List<Uri>,
+            shouldOfferDeleteOriginal: Boolean
+        ) {
+            lastSavedUri = contentUri
+            lastSavedLocalPath = localPath
+            lastSourceUris = sourceUris
+            lastShouldOfferDeleteOriginal = shouldOfferDeleteOriginal
+        }
+
         private fun notifyListeners(status: String, finished: Boolean = false, savedPath: String? = null) {
             lastStatus = status
             val copy = synchronized(listeners) { listeners.toList() }

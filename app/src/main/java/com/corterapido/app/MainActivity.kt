@@ -76,7 +76,9 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -215,8 +217,23 @@ class MainActivity : AppCompatActivity() {
     private val removeEndButtons = mutableListOf<View>()
     private val previewButtons = mutableListOf<View>()
     private var isPreviewActive = false
+    private var isGeneratingPreview = false
+    private var previewJob: Job? = null
+    private var previewFile: File? = null
+    private var previewOutputName: String = ""
+    private var previewBytesBefore: Long = 0L
+    private var previewSourceUris: List<Uri> = emptyList()
+    private var previewCompressionApplied: Boolean = false
+    private var previewMode: EditMode = EditMode.TRIM
     private var prePreviewMediaIndex = 0
     private var prePreviewPosMs = 0L
+    private var prePreviewAspectRatio = DEFAULT_VIDEO_RATIO
+    private lateinit var previewApprovalBar: LinearLayout
+    private lateinit var previewApprovalInfo: TextView
+    private lateinit var previewApproveBtnText: TextView
+    private lateinit var fsPreviewApprovalBar: LinearLayout
+    private lateinit var fsPreviewApprovalInfo: TextView
+    private lateinit var fsPreviewApproveBtnText: TextView
     private var frameHoldDelta = 0
     private val frameHoldRunnable = object : Runnable {
         override fun run() {
@@ -868,6 +885,12 @@ class MainActivity : AppCompatActivity() {
         playerControlsStrip.addView(speedBtn)
         playerControlsStrip.addView(fullscreenBtn)
 
+        val builtApproval = buildPreviewApprovalBar(dp)
+        previewApprovalBar = builtApproval.first
+        previewApprovalInfo = builtApproval.second
+        previewApproveBtnText = builtApproval.third
+        previewApprovalBar.visibility = View.GONE
+
         trimActionRow = buildTrimActionRow(dp).apply {
             setPadding(0, 6.dp(), 0, 0)
         }
@@ -875,6 +898,7 @@ class MainActivity : AppCompatActivity() {
         previewCard.addView(previewHintText)
         previewCard.addView(previewHost)
         previewCard.addView(playerControlsStrip)
+        previewCard.addView(previewApprovalBar)
         previewCard.addView(trimActionRow)
         previewWrapper.addView(previewCard)
         contentLayout.addView(previewWrapper)
@@ -2220,6 +2244,77 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
+    private fun buildPreviewApprovalBar(dp: Float): Triple<LinearLayout, TextView, TextView> {
+        fun Int.dp() = (this * dp).toInt()
+        val barBg = GradientDrawable().apply {
+            setColor(appliedTheme.bar)
+            cornerRadius = 12.dp().toFloat()
+            setStroke(1.dp(), appliedTheme.accentStrong)
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = barBg
+            setPadding(10.dp(), 6.dp(), 8.dp(), 6.dp())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = 6.dp()
+            }
+        }
+        val infoText = TextView(this).apply {
+            text = ""
+            setTextColor(appliedTheme.accentLight)
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 6.dp()
+            }
+        }
+        val backBtn = TextView(this).apply {
+            text = getString(R.string.preview_back_edit)
+            setTextColor(Color.WHITE)
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(appliedTheme.chip)
+                cornerRadius = 10.dp().toFloat()
+                setStroke(1.dp(), appliedTheme.borderAccent)
+            }
+            setPadding(10.dp(), 6.dp(), 10.dp(), 6.dp())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = 6.dp() }
+            setOnClickListener { stopLivePreview() }
+        }
+        val approveText = TextView(this).apply {
+            text = getString(R.string.preview_approve_save)
+            setTextColor(Color.WHITE)
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(appliedTheme.primary)
+                cornerRadius = 10.dp().toFloat()
+            }
+            setPadding(12.dp(), 6.dp(), 12.dp(), 6.dp())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { approveRenderedPreview() }
+        }
+        bar.addView(infoText)
+        bar.addView(backBtn)
+        bar.addView(approveText)
+        return Triple(bar, infoText, approveText)
+    }
+
     private fun buildFullscreenOverlay(dp: Float): FrameLayout {
         fun Int.dp() = (this * dp).toInt()
         val container = FrameLayout(this).apply {
@@ -2407,6 +2502,20 @@ class MainActivity : AppCompatActivity() {
         fsTopStack.addView(topOverlay)
         fsColumn.addView(fsTopStack)
 
+        val builtFsApproval = buildPreviewApprovalBar(dp)
+        fsPreviewApprovalBar = builtFsApproval.first.apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.apply {
+                topMargin = 0
+                leftMargin = 10.dp()
+                rightMargin = 10.dp()
+                bottomMargin = 4.dp()
+            }
+            visibility = View.GONE
+        }
+        fsPreviewApprovalInfo = builtFsApproval.second
+        fsPreviewApproveBtnText = builtFsApproval.third
+        fsColumn.addView(fsPreviewApprovalBar)
+
         val bottomOverlay = buildTrimActionRow(dp).apply {
             setBackgroundColor(appliedTheme.bar)
             setPadding(14.dp(), 6.dp(), 14.dp(), 8.dp())
@@ -2504,10 +2613,13 @@ class MainActivity : AppCompatActivity() {
             previewHintText.measuredHeight.takeIf { it > 0 } ?: 18.dp()
         } else 0
         val stripH = playerControlsStrip.measuredHeight.takeIf { it > 0 } ?: 26.dp()
+        val approvalH = if (::previewApprovalBar.isInitialized && previewApprovalBar.visibility == View.VISIBLE) {
+            (previewApprovalBar.measuredHeight.takeIf { it > 0 } ?: 42.dp()) + 6.dp()
+        } else 0
         val actionH = if (trimActionRow.visibility == View.VISIBLE) {
             trimActionRow.measuredHeight.takeIf { it > 0 } ?: 40.dp()
         } else 0
-        val cardChromeH = previewCard.paddingTop + previewCard.paddingBottom + cardVertMargins + hintH + stripH + actionH
+        val cardChromeH = previewCard.paddingTop + previewCard.paddingBottom + cardVertMargins + hintH + stripH + approvalH + actionH
         val availH = (wrapperH - cardChromeH).coerceAtLeast(64.dp())
 
         val ratio = currentVideoAspectRatio.coerceIn(0.25f, 4.0f)
@@ -3156,6 +3268,10 @@ class MainActivity : AppCompatActivity() {
                         hideSideRail()
                         return true
                     }
+                    if (isPreviewActive || isGeneratingPreview) {
+                        stopLivePreview()
+                        return true
+                    }
                     if (isFullscreen) {
                         exitFullscreen()
                         return true
@@ -3428,7 +3544,7 @@ class MainActivity : AppCompatActivity() {
                             refreshCounterNow()
                         }
                     } else if (playbackState == Player.STATE_ENDED && isPreviewActive) {
-                        stopLivePreview()
+                        player.pause()
                     }
                 }
 
@@ -3451,10 +3567,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVideosUpdated() {
+        previewJob?.cancel()
+        previewJob = null
+        isGeneratingPreview = false
         if (isPreviewActive) {
             isPreviewActive = false
+            setPreviewApprovalVisible(false)
             updatePreviewButtonsUi()
         }
+        cleanupPreviewFile()
         val firstUri = selectedVideos.firstOrNull()
         if (firstUri != null) {
             val meta = readVideoMetadata(firstUri)
@@ -3772,7 +3893,7 @@ class MainActivity : AppCompatActivity() {
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (isPreviewActive) stopLivePreview()
+                    if (isPreviewActive || isGeneratingPreview) stopLivePreview()
                     v.isPressed = true
                     stepFrame(deltaFrames)
                     frameHoldDelta = deltaFrames
@@ -3802,17 +3923,61 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePreviewButtonsUi() {
         val dp = resources.displayMetrics.density
+        val active = isPreviewActive || isGeneratingPreview
         previewButtons.forEach { btn ->
             btn.background = GradientDrawable().apply {
-                setColor(if (isPreviewActive) Color.parseColor("#4A1E24") else appliedTheme.chip)
+                setColor(if (active) Color.parseColor("#4A1E24") else appliedTheme.chip)
                 cornerRadius = (if (btn.layoutParams?.height == (30 * dp).toInt()) 10f else 17f) * dp
-                setStroke((1 * dp).toInt(), if (isPreviewActive) Color.parseColor("#FF5252") else appliedTheme.borderAccent)
+                setStroke((1 * dp).toInt(), if (active) Color.parseColor("#FF5252") else appliedTheme.borderAccent)
             }
-            btn.contentDescription = getString(if (isPreviewActive) R.string.preview_live_stop else R.string.preview_live_btn)
+            btn.contentDescription = getString(if (active) R.string.preview_live_stop else R.string.preview_live_btn)
+        }
+    }
+
+    private fun setPreviewApprovalVisible(visible: Boolean, info: String = "", approveLabel: String = "") {
+        val vis = if (visible) View.VISIBLE else View.GONE
+        if (::previewApprovalBar.isInitialized) {
+            previewApprovalBar.visibility = vis
+            if (visible) {
+                previewApprovalInfo.text = info
+                previewApproveBtnText.text = approveLabel
+            }
+        }
+        if (::fsPreviewApprovalBar.isInitialized) {
+            fsPreviewApprovalBar.visibility = vis
+            if (visible) {
+                fsPreviewApprovalInfo.text = info
+                fsPreviewApproveBtnText.text = approveLabel
+            }
+        }
+        previewWrapper.post { updatePlayerAspectLayout() }
+    }
+
+    private fun cleanupPreviewFile() {
+        val current = previewFile
+        previewFile = null
+        try {
+            if (current != null && current.exists()) current.delete()
+        } catch (_: Exception) {
+        }
+        try {
+            cacheDir.listFiles()?.filter { it.name.startsWith("preview_temp_") && it.name.endsWith(".mp4") }
+                ?.forEach { it.delete() }
+        } catch (_: Exception) {
         }
     }
 
     private fun toggleLivePreview() {
+        if (isGeneratingPreview) {
+            previewJob?.cancel()
+            previewJob = null
+            isGeneratingPreview = false
+            processingBanner.visibility = View.GONE
+            cleanupPreviewFile()
+            updatePreviewButtonsUi()
+            Toast.makeText(this, getString(R.string.preview_cancelled), Toast.LENGTH_SHORT).show()
+            return
+        }
         if (isPreviewActive) {
             stopLivePreview()
             return
@@ -3822,103 +3987,382 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
             return
         }
-        stopFrameHold()
-        prePreviewMediaIndex = player.currentMediaItemIndex.coerceIn(0, selectedVideos.lastIndex)
-        prePreviewPosMs = player.currentPosition.coerceAtLeast(0L)
-
-        val applyTime = timeFilterEnabled || (currentMode == EditMode.TRIM && removedSegments.isEmpty() && hasUserRange)
-        val rangeStart = if (applyTime) timelineTrimView.startMs else 0L
-        val rangeEnd = if (applyTime) timelineTrimView.endMs else null
-        val wantSilence = silenceFilterEnabled || currentMode == EditMode.SILENCE
-        val wantMerge = currentMode == EditMode.MERGE && selectedVideos.size >= 2
-        val urisToPreview = if (wantMerge) selectedVideos.toList() else listOf(selectedVideos.first())
-        val removedCopy = if (!wantMerge) removedSegments.toList() else emptyList()
-
-        if (wantSilence) {
-            Toast.makeText(this, getString(R.string.preview_analyzing_silence), Toast.LENGTH_SHORT).show()
+        if (VideoProcessingService.isRunning) {
+            Toast.makeText(this, getString(R.string.toast_busy), Toast.LENGTH_SHORT).show()
+            return
         }
 
-        lifecycleScope.launch {
-            val previewItems = withContext(Dispatchers.IO) {
-                val sr = SilenceRemover(this@MainActivity)
-                val built = mutableListOf<MediaItem>()
-                for (uri in urisToPreview) {
-                    val dur = sr.readDurationMs(uri).coerceAtLeast(if (urisToPreview.size == 1) currentDurationMs else 1000L)
-                    val baseSegs = SegmentRemover.computeKeptSegments(
-                        durationMs = dur,
-                        removedRanges = removedCopy,
-                        rangeStartMs = rangeStart,
-                        rangeEndMs = rangeEnd
-                    )
-                    val finalSegs = if (wantSilence) {
-                        val nonSilent = mutableListOf<Pair<Long, Long>>()
-                        for ((s, e) in baseSegs) {
-                            nonSilent.addAll(sr.detectNonSilentSegmentsInRange(uri = uri, durationMs = dur, rangeStartMs = s, rangeEndMs = e))
-                        }
-                        if (nonSilent.isNotEmpty()) nonSilent else baseSegs
-                    } else {
-                        baseSegs
-                    }
-                    for ((s, e) in finalSegs) {
-                        val mb = MediaItem.Builder().setUri(uri)
-                        if (s > 0L || e < dur) {
-                            mb.setClippingConfiguration(
-                                MediaItem.ClippingConfiguration.Builder()
-                                    .setStartPositionMs(s)
-                                    .setEndPositionMs(e)
-                                    .build()
+        val modeSnapshot = currentMode
+        if (modeSnapshot == EditMode.MERGE && selectedVideos.size < 2) {
+            Toast.makeText(this, getString(R.string.toast_choose_two), Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val firstUri = selectedVideos.first()
+        val urisSnapshot = selectedVideos.toList()
+        val removedSnapshot = removedSegments.toList()
+        val cropCfg = currentCropConfig()
+        val useCrop = (cropFilterEnabled || modeSnapshot == EditMode.CROP) && cropCfg.isActive()
+        val activeCrop = if (useCrop) cropCfg else null
+        val useSilence = silenceFilterEnabled || modeSnapshot == EditMode.SILENCE
+        val useCompress = compressFilterEnabled || modeSnapshot == EditMode.COMPRESS
+        val activeCompression = if (useCompress) CompressionPrefs.load(this) else null
+        val forceTime = modeSnapshot == EditMode.TRIM && removedSnapshot.isEmpty() && activeCrop == null && !useSilence && activeCompression == null
+        val useTime = (timeFilterEnabled || forceTime) && timelineTrimView.endMs > timelineTrimView.startMs
+        val rangeStart = if (useTime) timelineTrimView.startMs else 0L
+        val rangeEnd = if (useTime) timelineTrimView.endMs else null
+
+        if (useTime && (rangeStart < 0L || (rangeEnd != null && rangeEnd <= rangeStart))) {
+            Toast.makeText(this, getString(R.string.toast_invalid_time), Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        stopFrameHold()
+        player.pause()
+        prePreviewMediaIndex = player.currentMediaItemIndex.coerceIn(0, selectedVideos.lastIndex)
+        prePreviewPosMs = player.currentPosition.coerceAtLeast(0L)
+        prePreviewAspectRatio = currentVideoAspectRatio
+
+        cleanupPreviewFile()
+        val tempFile = File(cacheDir, "preview_temp_${System.currentTimeMillis()}.mp4")
+        previewFile = tempFile
+        previewMode = modeSnapshot
+        previewSourceUris = if (modeSnapshot == EditMode.MERGE) urisSnapshot else listOf(firstUri)
+        previewCompressionApplied = activeCompression != null
+        previewBytesBefore = if (modeSnapshot == EditMode.MERGE) {
+            urisSnapshot.sumOf { StorageHelper.readFileSizeBytes(this, it) }
+        } else {
+            StorageHelper.readFileSizeBytes(this, firstUri)
+        }
+        previewOutputName = when {
+            activeCompression != null && modeSnapshot != EditMode.MERGE && modeSnapshot != EditMode.SPLIT -> {
+                val plan = activeCompression.resolveForVideo(this, firstUri)
+                StorageHelper.buildCompressedFileName(this, firstUri, activeCompression, plan)
+            }
+            modeSnapshot == EditMode.MERGE -> "juncao_${System.currentTimeMillis()}.mp4"
+            removedSnapshot.isNotEmpty() || modeSnapshot == EditMode.REMOVE -> "sem_trechos_${System.currentTimeMillis()}.mp4"
+            useSilence -> "sem_silencio_${System.currentTimeMillis()}.mp4"
+            useCrop && !useTime -> "crop_${System.currentTimeMillis()}.mp4"
+            else -> "corte_${System.currentTimeMillis()}.mp4"
+        }
+
+        isGeneratingPreview = true
+        updatePreviewButtonsUi()
+        processingBanner.text = getString(R.string.preview_generating_start)
+        processingBanner.visibility = View.VISIBLE
+
+        val onProgress: (Int) -> Unit = { progress ->
+            runOnUiThread {
+                if (isGeneratingPreview) {
+                    processingBanner.text = getString(R.string.preview_generating, progress.coerceIn(0, 100))
+                }
+            }
+        }
+
+        previewJob = lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    when {
+                        modeSnapshot == EditMode.MERGE -> {
+                            VideoMerger(this@MainActivity).merge(
+                                inputUris = urisSnapshot,
+                                outputPath = tempFile.absolutePath,
+                                rangeStartMs = rangeStart,
+                                rangeEndMs = rangeEnd,
+                                removeSilence = useSilence,
+                                cropConfig = activeCrop,
+                                compressionConfig = activeCompression,
+                                onProgress = onProgress
                             )
                         }
-                        built.add(mb.build())
+                        removedSnapshot.isNotEmpty() -> {
+                            SegmentRemover(this@MainActivity).removeSegments(
+                                inputUri = firstUri,
+                                outputPath = tempFile.absolutePath,
+                                removedRanges = removedSnapshot,
+                                rangeStartMs = rangeStart,
+                                rangeEndMs = rangeEnd,
+                                removeSilence = useSilence,
+                                cropConfig = activeCrop,
+                                compressionConfig = activeCompression,
+                                onProgress = onProgress
+                            )
+                        }
+                        useSilence -> {
+                            SilenceRemover(this@MainActivity).removeSilence(
+                                inputUri = firstUri,
+                                outputPath = tempFile.absolutePath,
+                                rangeStartMs = rangeStart,
+                                rangeEndMs = rangeEnd,
+                                cropConfig = activeCrop,
+                                compressionConfig = activeCompression,
+                                onProgress = onProgress
+                            )
+                        }
+                        useTime -> {
+                            val sr = SilenceRemover(this@MainActivity)
+                            val dur = sr.readDurationMs(firstUri)
+                            if (dur <= 0L) {
+                                Result.failure(IllegalStateException("Não foi possível ler a duração do vídeo."))
+                            } else {
+                                val (s, e) = SilenceRemover.resolveEffectiveRange(dur, rangeStart, rangeEnd)
+                                VideoTrimmer(this@MainActivity).trim(
+                                    inputUri = firstUri,
+                                    startMs = s,
+                                    endMs = e,
+                                    outputPath = tempFile.absolutePath,
+                                    cropConfig = activeCrop,
+                                    compressionConfig = activeCompression,
+                                    onProgress = onProgress
+                                )
+                            }
+                        }
+                        activeCrop != null -> {
+                            VideoCropper(this@MainActivity).crop(
+                                inputUri = firstUri,
+                                outputPath = tempFile.absolutePath,
+                                cropConfig = activeCrop,
+                                compressionConfig = activeCompression,
+                                onProgress = onProgress
+                            )
+                        }
+                        activeCompression != null -> {
+                            VideoCompressor(this@MainActivity).compress(
+                                inputUri = firstUri,
+                                outputPath = tempFile.absolutePath,
+                                compressionConfig = activeCompression,
+                                cropConfig = null,
+                                onProgress = onProgress
+                            )
+                        }
+                        else -> {
+                            val sr = SilenceRemover(this@MainActivity)
+                            val dur = sr.readDurationMs(firstUri)
+                            if (dur <= 0L) {
+                                Result.failure(IllegalStateException("Não foi possível ler a duração do vídeo."))
+                            } else {
+                                VideoTrimmer(this@MainActivity).trim(
+                                    inputUri = firstUri,
+                                    startMs = 0L,
+                                    endMs = dur,
+                                    outputPath = tempFile.absolutePath,
+                                    cropConfig = null,
+                                    compressionConfig = null,
+                                    onProgress = onProgress
+                                )
+                            }
+                        }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
-                built
             }
 
-            if (isFinishing || isDestroyed || selectedVideos.isEmpty()) return@launch
-            if (previewItems.isEmpty()) {
-                Toast.makeText(this@MainActivity, getString(R.string.toast_cannot_remove_all), Toast.LENGTH_SHORT).show()
+            isGeneratingPreview = false
+            previewJob = null
+            processingBanner.visibility = View.GONE
+
+            if (isFinishing || isDestroyed) {
+                cleanupPreviewFile()
                 return@launch
             }
 
-            isPreviewActive = true
-            updatePreviewButtonsUi()
-            if (cropFilterEnabled && currentCropConfig().isActive()) {
-                cropOverlayView.visibility = View.VISIBLE
-            }
-            if (currentMode == EditMode.SPLIT) {
-                val pos = splitSpinner.selectedItemPosition
-                val sec = if (pos < splitPresets.size) splitPresets[pos] else (splitCustomInput.text.toString().toIntOrNull() ?: 30) * (if (splitUnitSpinner.selectedItemPosition == 1) 60 else 1)
-                if (sec > 0) {
-                    val totalMs = SegmentRemover.computeFinalDurationMs(currentDurationMs, removedCopy, rangeStart, rangeEnd)
-                    val parts = kotlin.math.ceil(totalMs / (sec * 1000.0)).toInt().coerceAtLeast(1)
-                    Toast.makeText(this@MainActivity, getString(R.string.preview_split_info, parts, sec), Toast.LENGTH_SHORT).show()
+            result.onSuccess {
+                if (!tempFile.exists() || tempFile.length() <= 0L) {
+                    cleanupPreviewFile()
+                    updatePreviewButtonsUi()
+                    Toast.makeText(this@MainActivity, getString(R.string.status_failed, "preview"), Toast.LENGTH_LONG).show()
+                    return@onSuccess
                 }
-            } else if (currentMode == EditMode.COMPRESS) {
-                val cfg = CompressionPrefs.load(this@MainActivity)
-                val first = selectedVideos.first()
-                val plan = cfg.resolveForVideo(this@MainActivity, first)
-                Toast.makeText(
-                    this@MainActivity,
-                    getString(R.string.compress_estimate_line, CompressionPrefs.formatBytes(StorageHelper.readFileSizeBytes(this@MainActivity, first)), CompressionPrefs.formatBytes(plan.estimatedBytes)),
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else {
-                Toast.makeText(this@MainActivity, getString(R.string.preview_live_started), Toast.LENGTH_SHORT).show()
-            }
 
-            player.setMediaItems(previewItems)
-            player.setPlaybackSpeed(currentSpeed)
-            player.prepare()
-            player.seekTo(0, 0L)
-            player.play()
+                val previewUri = Uri.fromFile(tempFile)
+                val meta = readVideoMetadata(previewUri)
+                val sizeStr = CompressionPrefs.formatBytes(tempFile.length())
+                val durStr = formatMinSecCs(meta.durationMs)
+                val infoLabel = if (modeSnapshot == EditMode.SPLIT) {
+                    val pos = splitSpinner.selectedItemPosition
+                    val sec = if (pos < splitPresets.size) splitPresets[pos] else ((splitCustomInput.text.toString().toIntOrNull() ?: 30) * (if (splitUnitSpinner.selectedItemPosition == 1) 60 else 1))
+                    val parts = if (sec > 0) kotlin.math.ceil(meta.durationMs / (sec * 1000.0)).toInt().coerceAtLeast(1) else 1
+                    getString(R.string.preview_split_info, parts, sec.coerceAtLeast(1)) + " • $sizeStr"
+                } else {
+                    getString(R.string.preview_ready_info, durStr, sizeStr)
+                }
+                val approveLabel = getString(
+                    if (modeSnapshot == EditMode.SPLIT) R.string.preview_approve_split else R.string.preview_approve_save
+                )
+
+                isPreviewActive = true
+                currentVideoAspectRatio = meta.aspectRatio
+                cropOverlayView.visibility = View.GONE
+                updatePreviewButtonsUi()
+                setPreviewApprovalVisible(true, infoLabel, approveLabel)
+
+                player.setMediaItem(MediaItem.fromUri(previewUri))
+                player.setPlaybackSpeed(currentSpeed)
+                player.prepare()
+                player.seekTo(0, 0L)
+                player.play()
+                previewWrapper.post { updatePlayerAspectLayout() }
+            }.onFailure { err ->
+                cleanupPreviewFile()
+                updatePreviewButtonsUi()
+                Toast.makeText(this@MainActivity, getString(R.string.status_failed, err.localizedMessage ?: err.toString()), Toast.LENGTH_LONG).show()
+            }
         }
     }
 
-    private fun stopLivePreview() {
-        if (!isPreviewActive) return
-        isPreviewActive = false
-        updatePreviewButtonsUi()
+    private fun approveRenderedPreview() {
+        val file = previewFile
+        if (file == null || !file.exists()) {
+            stopLivePreview()
+            return
+        }
+        exoPlayer?.pause()
+
+        if (previewMode == EditMode.SPLIT) {
+            val pos = splitSpinner.selectedItemPosition
+            val durationSec = if (pos < splitPresets.size) {
+                splitPresets[pos]
+            } else {
+                val rawValue = splitCustomInput.text.toString().toIntOrNull() ?: 0
+                val multiplier = if (splitUnitSpinner.selectedItemPosition == 1) 60 else 1
+                rawValue * multiplier
+            }
+            if (durationSec <= 0) {
+                Toast.makeText(this, getString(R.string.toast_invalid_split), Toast.LENGTH_SHORT).show()
+                return
+            }
+            val preparedFile = file
+            previewFile = null
+            isPreviewActive = false
+            setPreviewApprovalVisible(false)
+            updatePreviewButtonsUi()
+            currentVideoAspectRatio = prePreviewAspectRatio
+            cropOverlayView.visibility = if (currentMode == EditMode.CROP) View.VISIBLE else View.GONE
+            processingBanner.text = getString(R.string.status_splitting)
+            processingBanner.visibility = View.VISIBLE
+
+            lifecycleScope.launch {
+                val hasCustomFolder = StorageHelper.getOutputFolderUri(this@MainActivity) != null
+                val workDir = if (hasCustomFolder) File(cacheDir, "split_${System.currentTimeMillis()}") else StorageHelper.getDefaultMoviesDir(this@MainActivity)
+                val res = withContext(Dispatchers.IO) {
+                    try {
+                        val splitRes = VideoSplitter(this@MainActivity).split(
+                            inputUri = Uri.fromFile(preparedFile),
+                            segmentDurationSec = durationSec,
+                            outputDir = workDir,
+                            rangeStartMs = 0L,
+                            rangeEndMs = null,
+                            removeSilence = false,
+                            cropConfig = null,
+                            compressionConfig = null,
+                            onSegmentProgress = { part, total, overall ->
+                                runOnUiThread {
+                                    processingBanner.text = getString(R.string.status_split_progress, part, total, overall)
+                                }
+                            }
+                        )
+                        splitRes.fold(
+                            onSuccess = { paths ->
+                                if (hasCustomFolder) {
+                                    paths.forEach { p ->
+                                        val f = File(p)
+                                        StorageHelper.finalizeFile(this@MainActivity, f, f.name)
+                                    }
+                                    workDir.deleteRecursively()
+                                }
+                                Result.success(paths.size)
+                            },
+                            onFailure = { err ->
+                                if (hasCustomFolder) workDir.deleteRecursively()
+                                Result.failure(err)
+                            }
+                        )
+                    } finally {
+                        try {
+                            if (preparedFile.exists()) preparedFile.delete()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                processingBanner.visibility = View.GONE
+                restorePlayerAfterPreview()
+                res.onSuccess { count ->
+                    val folderLabel = StorageHelper.getFolderDisplayName(this@MainActivity)
+                    showCompletionDialog(getString(R.string.status_split_done, count, folderLabel))
+                }.onFailure { err ->
+                    Toast.makeText(this@MainActivity, getString(R.string.status_failed, err.localizedMessage ?: err.toString()), Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
+
+        // Non-split modes: move the already-rendered preview file directly (instant, zero re-encode!)
+        val fileName = previewOutputName.ifBlank { "corte_${System.currentTimeMillis()}.mp4" }
+        val bytesBefore = previewBytesBefore
+        val bytesAfter = file.length()
+        val srcUris = previewSourceUris
+        val compressUsed = previewCompressionApplied
+        val tempToMove = file
+        previewFile = null
+        processingBanner.text = getString(R.string.preview_saving)
+        processingBanner.visibility = View.VISIBLE
+
+        lifecycleScope.launch {
+            val savedResult = withContext(Dispatchers.IO) {
+                try {
+                    val destWork = StorageHelper.prepareWorkFile(this@MainActivity, fileName)
+                    if (destWork.absolutePath != tempToMove.absolutePath) {
+                        tempToMove.inputStream().use { input ->
+                            destWork.outputStream().use { output -> input.copyTo(output) }
+                        }
+                    }
+                    StorageHelper.finalizeFileWithUri(this@MainActivity, destWork, fileName)
+                } catch (e: Exception) {
+                    Result.failure(e)
+                } finally {
+                    try {
+                        if (tempToMove.exists()) tempToMove.delete()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            processingBanner.visibility = View.GONE
+            isPreviewActive = false
+            setPreviewApprovalVisible(false)
+            updatePreviewButtonsUi()
+            restorePlayerAfterPreview()
+
+            savedResult.onSuccess { saved ->
+                val offerDelete = compressUsed && CompressionPrefs.load(this@MainActivity).deleteOriginalAfter
+                VideoProcessingService.recordExternalSavedResult(
+                    contentUri = saved.contentUri,
+                    localPath = saved.localFilePath,
+                    sourceUris = srcUris,
+                    shouldOfferDeleteOriginal = offerDelete
+                )
+                val extra = if (compressUsed && bytesBefore > 0L && bytesAfter > 0L) {
+                    val diff = bytesBefore - bytesAfter
+                    if (diff > 0L) {
+                        CompressionPrefs.addSavedBytes(this@MainActivity, diff)
+                        val pct = ((diff * 100.0) / bytesBefore).toInt().coerceIn(0, 99)
+                        "\n" + getString(R.string.compress_savings_line, CompressionPrefs.formatBytes(bytesBefore), CompressionPrefs.formatBytes(bytesAfter), pct)
+                    } else {
+                        "\n" + getString(R.string.compress_size_line, CompressionPrefs.formatBytes(bytesBefore), CompressionPrefs.formatBytes(bytesAfter))
+                    }
+                } else ""
+                showCompletionDialog(getString(R.string.preview_saved_done, saved.displayPath) + extra)
+            }.onFailure { err ->
+                Toast.makeText(this@MainActivity, getString(R.string.status_failed, err.localizedMessage ?: err.toString()), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun restorePlayerAfterPreview() {
+        currentVideoAspectRatio = prePreviewAspectRatio
         cropOverlayView.visibility = if (currentMode == EditMode.CROP) View.VISIBLE else View.GONE
         val player = exoPlayer ?: return
         if (selectedVideos.isNotEmpty()) {
@@ -3930,11 +4374,28 @@ class MainActivity : AppCompatActivity() {
             player.seekTo(safeIdx, prePreviewPosMs.coerceAtLeast(0L))
             player.pause()
         }
+        previewWrapper.post { updatePlayerAspectLayout() }
         refreshCounterNow()
     }
 
+    private fun stopLivePreview() {
+        previewJob?.cancel()
+        previewJob = null
+        isGeneratingPreview = false
+        processingBanner.visibility = View.GONE
+        cleanupPreviewFile()
+        if (!isPreviewActive) {
+            updatePreviewButtonsUi()
+            return
+        }
+        isPreviewActive = false
+        setPreviewApprovalVisible(false)
+        updatePreviewButtonsUi()
+        restorePlayerAfterPreview()
+    }
+
     private fun triggerTrimAction() {
-        if (isPreviewActive) stopLivePreview()
+        if (isPreviewActive || isGeneratingPreview) stopLivePreview()
         val firstVideo = selectedVideos.firstOrNull()
         if (firstVideo == null) {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
@@ -4415,6 +4876,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopFrameHold()
+        previewJob?.cancel()
+        previewJob = null
+        isGeneratingPreview = false
+        cleanupPreviewFile()
         releaseScreenWakeLock()
         cancelLeavePromptNotification()
         cancelBackgroundStandbyNotification()
