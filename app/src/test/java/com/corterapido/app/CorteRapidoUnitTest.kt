@@ -89,4 +89,23 @@ class CorteRapidoUnitTest {
         assertEquals(67L, MainActivity.computeFrameStepMs(5))
         assertEquals(8L, MainActivity.computeFrameStepMs(240))
     }
+
+    @Test
+    fun jogWheelConsumeDragStepsHandlesForwardBackwardAndRemainder() {
+        val (s1, r1) = JogWheelView.consumeDragSteps(25f, 10f)
+        assertEquals(2, s1)
+        assertEquals(5f, r1, 0.001f)
+
+        val (s2, r2) = JogWheelView.consumeDragSteps(-34f, 10f)
+        assertEquals(-3, s2)
+        assertEquals(-4f, r2, 0.001f)
+
+        val (s3, r3) = JogWheelView.consumeDragSteps(8f, 10f)
+        assertEquals(0, s3)
+        assertEquals(8f, r3, 0.001f)
+
+        val (s4, r4) = JogWheelView.consumeDragSteps(12f, 0f)
+        assertEquals(0, s4)
+        assertEquals(0f, r4, 0.001f)
+    }
 }

@@ -801,8 +801,7 @@ class MainActivity : AppCompatActivity() {
         previewHost.addView(previewFrame)
 
         playerControlsStrip = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             setPadding(0, 5.dp(), 0, 0)
         }
         liveTimeText = TextView(this).apply {
@@ -812,9 +811,19 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 4.dp()
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 4.dp() }
+        }
+
+        val stripRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         fun makeSmallStripIconBtn(iconRes: Int, descRes: Int, widthDp: Int, heightDp: Int, iconDp: Int, marginEndDp: Int, action: () -> Unit): FrameLayout {
@@ -839,12 +848,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val prevFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 42, 34, 21, 5) {
-            stepFrame(-1)
-        }.also { attachFrameHoldListener(it, -1) }
-        val nextFrameBtn = makeSmallStripIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 42, 34, 21, 6) {
-            stepFrame(1)
-        }.also { attachFrameHoldListener(it, 1) }
+        val jogWheelView = JogWheelView(this).apply {
+            contentDescription = getString(R.string.jog_wheel_desc)
+            applyThemeColors(appliedTheme.accentStrong, appliedTheme.borderAccent)
+            layoutParams = LinearLayout.LayoutParams(0, 34.dp(), 1f).apply {
+                marginEnd = 6.dp()
+            }
+            onInteractionStart = {
+                if (isPreviewActive || isGeneratingPreview) stopLivePreview()
+            }
+            onStepFrame = { delta ->
+                stepFrame(delta)
+            }
+        }
 
         val miniChipBg = GradientDrawable().apply {
             setColor(appliedTheme.chip)
@@ -879,11 +895,11 @@ class MainActivity : AppCompatActivity() {
             enterFullscreen()
         }
 
+        stripRow.addView(jogWheelView)
+        stripRow.addView(speedBtn)
+        stripRow.addView(fullscreenBtn)
         playerControlsStrip.addView(liveTimeText)
-        playerControlsStrip.addView(prevFrameBtn)
-        playerControlsStrip.addView(nextFrameBtn)
-        playerControlsStrip.addView(speedBtn)
-        playerControlsStrip.addView(fullscreenBtn)
+        playerControlsStrip.addView(stripRow)
 
         val builtApproval = buildPreviewApprovalBar(dp)
         previewApprovalBar = builtApproval.first
@@ -2363,42 +2379,31 @@ class MainActivity : AppCompatActivity() {
         fullscreenTimeText = TextView(this).apply {
             text = getString(R.string.cut_duration_counter, "00:00.00", "00:30.00")
             setTextColor(appliedTheme.accentLight)
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 6.dp()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = 8.dp()
             }
         }
 
-        fun makeFsIconBtn(iconRes: Int, descRes: Int, widthDp: Int, marginEndDp: Int, action: () -> Unit): FrameLayout {
-            return FrameLayout(this).apply {
-                background = GradientDrawable().apply {
-                    setColor(appliedTheme.chipActive)
-                    cornerRadius = 10.dp().toFloat()
-                    setStroke(1.dp(), appliedTheme.accentStrong)
-                }
-                contentDescription = getString(descRes)
-                isClickable = true
-                isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(widthDp.dp(), 34.dp()).apply {
-                    marginEnd = marginEndDp.dp()
-                }
-                setOnClickListener { action() }
-                addView(ImageView(this@MainActivity).apply {
-                    setImageResource(iconRes)
-                    layoutParams = FrameLayout.LayoutParams(20.dp(), 20.dp(), Gravity.CENTER)
-                })
+        val fsJogWheelView = JogWheelView(this).apply {
+            contentDescription = getString(R.string.jog_wheel_desc)
+            applyThemeColors(appliedTheme.accentStrong, appliedTheme.accentStrong)
+            layoutParams = LinearLayout.LayoutParams(0, 32.dp(), 1f).apply {
+                marginEnd = 8.dp()
+            }
+            onInteractionStart = {
+                if (isPreviewActive || isGeneratingPreview) stopLivePreview()
+            }
+            onStepFrame = { delta ->
+                stepFrame(delta)
             }
         }
-
-        val fsPrevBtn = makeFsIconBtn(R.drawable.ic_frame_prev, R.string.frame_prev_desc, 42, 5) {
-            stepFrame(-1)
-        }.also { attachFrameHoldListener(it, -1) }
-        val fsNextBtn = makeFsIconBtn(R.drawable.ic_frame_next, R.string.frame_next_desc, 42, 6) {
-            stepFrame(1)
-        }.also { attachFrameHoldListener(it, 1) }
 
         fullscreenSpeedBtn = TextView(this).apply {
             text = formatSpeedShort(currentSpeed)
@@ -2493,8 +2498,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         topOverlay.addView(fullscreenTimeText)
-        topOverlay.addView(fsPrevBtn)
-        topOverlay.addView(fsNextBtn)
+        topOverlay.addView(fsJogWheelView)
         topOverlay.addView(fullscreenSpeedBtn)
         topOverlay.addView(fsPreviewBtn)
         topOverlay.addView(fsGenerateBtn)
@@ -2612,7 +2616,7 @@ class MainActivity : AppCompatActivity() {
         val hintH = if (previewHintText.visibility == View.VISIBLE) {
             previewHintText.measuredHeight.takeIf { it > 0 } ?: 18.dp()
         } else 0
-        val stripH = playerControlsStrip.measuredHeight.takeIf { it > 0 } ?: 26.dp()
+        val stripH = playerControlsStrip.measuredHeight.takeIf { it > 0 } ?: 54.dp()
         val approvalH = if (::previewApprovalBar.isInitialized && previewApprovalBar.visibility == View.VISIBLE) {
             (previewApprovalBar.measuredHeight.takeIf { it > 0 } ?: 42.dp()) + 6.dp()
         } else 0
