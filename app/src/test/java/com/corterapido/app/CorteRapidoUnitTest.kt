@@ -86,7 +86,8 @@ class CorteRapidoUnitTest {
         assertEquals(33L, MainActivity.computeFrameStepMs(30))
         assertEquals(17L, MainActivity.computeFrameStepMs(60))
         assertEquals(42L, MainActivity.computeFrameStepMs(24))
-        assertEquals(67L, MainActivity.computeFrameStepMs(5))
+        assertEquals(67L, MainActivity.computeFrameStepMs(15))
+        assertEquals(100L, MainActivity.computeFrameStepMs(5))
         assertEquals(8L, MainActivity.computeFrameStepMs(240))
     }
 
@@ -111,7 +112,7 @@ class CorteRapidoUnitTest {
 
     @Test
     fun jogWheelEdgeZonesAndHoldTiming() {
-        assertEquals(220L, JogWheelView.HOLD_INITIAL_DELAY_MS)
+        assertEquals(180L, JogWheelView.HOLD_INITIAL_DELAY_MS)
         assertEquals(50L, JogWheelView.HOLD_REPEAT_INTERVAL_MS)
         assertEquals(-1, JogWheelView.resolveEdgeZoneDirection(10f, 300f, 40f))
         assertEquals(-1, JogWheelView.resolveEdgeZoneDirection(40f, 300f, 40f))
@@ -122,11 +123,111 @@ class CorteRapidoUnitTest {
     }
 
     @Test
-    fun updaterPreReleaseVersionComparison() {
+    fun jogWheelHoldAccelerationAndVelocityMultipliers() {
+        assertEquals(1, JogWheelView.computeHoldFramesPerStep(0))
+        assertEquals(1, JogWheelView.computeHoldFramesPerStep(9))
+        assertEquals(2, JogWheelView.computeHoldFramesPerStep(10))
+        assertEquals(2, JogWheelView.computeHoldFramesPerStep(24))
+        assertEquals(4, JogWheelView.computeHoldFramesPerStep(25))
+        assertEquals(4, JogWheelView.computeHoldFramesPerStep(44))
+        assertEquals(8, JogWheelView.computeHoldFramesPerStep(45))
+
+        assertEquals(1, JogWheelView.computeDragFrameMultiplier(0.9f, 2f))
+        assertEquals(2, JogWheelView.computeDragFrameMultiplier(2.0f, 2f))
+        assertEquals(4, JogWheelView.computeDragFrameMultiplier(4.0f, 2f))
+    }
+
+    @Test
+    fun singleFrameTargetAdvancesAndRewindsAcrossFpsAndAudioClockCollision() {
+        // +1 frame from 15.000s (PTS 15_000_000 us): probes +2 ms -> 15_002 ms (< next frame on any <=240fps video)
+        assertEquals(
+            15_002L,
+            MainActivity.computeSingleFrameTargetMs(
+                direction = 1,
+                currentPosMs = 15_000L,
+                playerCurrentPosMs = 15_000L,
+                lastRenderedPtsUs = 15_000_000L,
+                observedDeltaUs = 33_367L,
+                nominalStepMs = 33L,
+                maxPosMs = 60_000L
+            )
+        )
+        // +1 frame when paused audio clock happens to sit at 15_002 ms: shifts to 15_003 ms so ExoPlayer doesn't short-circuit
+        assertEquals(
+            15_003L,
+            MainActivity.computeSingleFrameTargetMs(
+                direction = 1,
+                currentPosMs = 15_000L,
+                playerCurrentPosMs = 15_002L,
+                lastRenderedPtsUs = 15_000_000L,
+                observedDeltaUs = 33_333L,
+                nominalStepMs = 33L,
+                maxPosMs = 60_000L
+            )
+        )
+        // -1 frame at 60fps (16_667 us): lands inside (14_966.7, 14_983.3] -> 14_979 ms
+        val back60 = MainActivity.computeSingleFrameTargetMs(
+            direction = -1,
+            currentPosMs = 15_000L,
+            playerCurrentPosMs = 15_000L,
+            lastRenderedPtsUs = 15_000_000L,
+            observedDeltaUs = 16_667L,
+            nominalStepMs = 33L,
+            maxPosMs = 60_000L
+        )
+        assertTrue(back60 in 14_967L..14_983L)
+
+        // -1 frame at 29.97fps (33_367 us): lands inside (14_933.3, 14_966.6] -> 14_958 ms
+        val back2997 = MainActivity.computeSingleFrameTargetMs(
+            direction = -1,
+            currentPosMs = 15_000L,
+            playerCurrentPosMs = 15_000L,
+            lastRenderedPtsUs = 15_000_000L,
+            observedDeltaUs = 33_367L,
+            nominalStepMs = 33L,
+            maxPosMs = 60_000L
+        )
+        assertTrue(back2997 in 14_934L..14_966L)
+
+        // -1 frame at 15fps low-light VFR (66_667 us): lands inside (14_866.7, 14_933.3] -> 14_916 ms
+        val back15 = MainActivity.computeSingleFrameTargetMs(
+            direction = -1,
+            currentPosMs = 15_000L,
+            playerCurrentPosMs = 15_000L,
+            lastRenderedPtsUs = 15_000_000L,
+            observedDeltaUs = 66_667L,
+            nominalStepMs = 33L,
+            maxPosMs = 60_000L
+        )
+        assertTrue(back15 in 14_867L..14_933L)
+
+        // VFR backward retry doubles back-offset cleanly
+        val backRetry = MainActivity.computeSingleFrameTargetMs(
+            direction = -1,
+            currentPosMs = 15_000L,
+            playerCurrentPosMs = 15_000L,
+            lastRenderedPtsUs = 15_000_000L,
+            observedDeltaUs = 66_667L,
+            nominalStepMs = 33L,
+            maxPosMs = 60_000L,
+            retryMultiplier = 2
+        )
+        assertTrue(backRetry < back15)
+    }
+
+    @Test
+    fun updaterPreReleaseVersionComparisonAndRedirects() {
         assertEquals(false, UpdateChecker.isNewerVersion("1.8-rc2", "1.8"))
         assertEquals(true, UpdateChecker.isNewerVersion("1.9", "1.8-rc2"))
         assertEquals(true, UpdateChecker.isNewerVersion("v1.9", "1.8"))
         assertEquals(false, UpdateChecker.isNewerVersion("1.8+build1", "1.8"))
+        assertEquals(true, UpdateChecker.isNewerVersion("2.0", "1.9"))
+
+        assertTrue(UpdateChecker.isTrustedRedirectUrl("https://objects.githubusercontent.com/github-production-release-asset/app.apk"))
+        assertTrue(UpdateChecker.isTrustedRedirectUrl("https://productionresultssa1.blob.core.windows.net/actions-results/app.apk"))
+        assertTrue(UpdateChecker.isTrustedRedirectUrl("https://github-production-release-asset-2e65be.s3.amazonaws.com/123/app.apk"))
+        assertFalse(UpdateChecker.isTrustedRedirectUrl("https://attacker-bucket.s3.amazonaws.com/app.apk"))
+        assertFalse(UpdateChecker.isTrustedRedirectUrl("http://objects.githubusercontent.com/app.apk"))
     }
 
     @Test

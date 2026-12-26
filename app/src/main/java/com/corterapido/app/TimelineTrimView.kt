@@ -25,6 +25,8 @@ class TimelineTrimView(context: Context) : View(context) {
     private var pendingRemoveStartMs: Long? = null
 
     var onRangeChanged: ((startMs: Long, endMs: Long, fromUser: Boolean) -> Unit)? = null
+    var onHandleScrubbed: ((targetMs: Long) -> Unit)? = null
+    var onHandleScrubEnded: (() -> Unit)? = null
 
     private val dp = resources.displayMetrics.density
     private var trackHeight = 28f * dp
@@ -338,9 +340,11 @@ class TimelineTrimView(context: Context) : View(context) {
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val wasDragging = draggingMode != 0
                 draggingMode = 0
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (wasDragging) onHandleScrubEnded?.invoke()
                 return true
             }
         }
@@ -357,5 +361,10 @@ class TimelineTrimView(context: Context) : View(context) {
         }
         invalidate()
         onRangeChanged?.invoke(startMs, endMs, true)
+        if (draggingMode == 2) {
+            onHandleScrubbed?.invoke(endMs)
+        } else if (draggingMode == 1) {
+            onHandleScrubbed?.invoke(startMs)
+        }
     }
 }

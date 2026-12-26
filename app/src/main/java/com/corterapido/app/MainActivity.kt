@@ -20,6 +20,8 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -27,6 +29,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -82,6 +85,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -128,11 +132,50 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PENDING_REMOVE_START = "state_pending_remove_start"
         private const val KEY_PENDING_CAMERA_URI = "state_pending_camera_uri"
         private const val KEY_PENDING_CAMERA_PATH = "state_pending_camera_path"
-        internal const val SCRUB_SEEK_INTERVAL_MS = 90L
+        private const val SEEK_WATCHDOG_MS = 180L
+        private const val HOLD_SETTLE_GRACE_MS = 180L
 
         fun computeFrameStepMs(fps: Int): Long {
-            val safeFps = fps.coerceIn(15, 120)
+            val safeFps = fps.coerceIn(10, 120)
             return (1000.0 / safeFps).roundToLong().coerceAtLeast(1L)
+        }
+
+        internal fun computeSingleFrameTargetMs(
+            direction: Int,
+            currentPosMs: Long,
+            playerCurrentPosMs: Long,
+            lastRenderedPtsUs: Long,
+            observedDeltaUs: Long,
+            nominalStepMs: Long,
+            maxPosMs: Long,
+            retryMultiplier: Int = 1
+        ): Long {
+            val safeMax = maxPosMs.coerceAtLeast(0L)
+            if (safeMax == 0L) return 0L
+            val safeNominalUs = nominalStepMs.coerceAtLeast(1L) * 1000L
+            val mult = retryMultiplier.coerceAtLeast(1)
+            var targetMs = if (direction >= 0) {
+                if (lastRenderedPtsUs >= 0L) {
+                    val probeUs = if (mult == 1) 2_000L else safeNominalUs * (mult - 1)
+                    ((lastRenderedPtsUs + probeUs) / 1000L).coerceIn(0L, safeMax)
+                } else {
+                    (currentPosMs + nominalStepMs.coerceAtLeast(1L) * mult).coerceIn(0L, safeMax)
+                }
+            } else {
+                val frameUs = if (observedDeltaUs in 4_000L..150_000L) observedDeltaUs else safeNominalUs
+                val baseBackUs = max((frameUs * 1.25).roundToLong(), frameUs + 2_000L)
+                val backUs = baseBackUs * mult
+                val anchorUs = if (lastRenderedPtsUs >= 0L) lastRenderedPtsUs else currentPosMs.coerceAtLeast(0L) * 1000L
+                ((anchorUs - backUs).coerceAtLeast(0L) / 1000L).coerceIn(0L, safeMax)
+            }
+            if (targetMs == playerCurrentPosMs) {
+                if (direction >= 0 && targetMs < safeMax) {
+                    targetMs += 1L
+                } else if (direction < 0 && targetMs > 0L) {
+                    targetMs -= 1L
+                }
+            }
+            return targetMs
         }
 
         private const val DEFAULT_VIDEO_RATIO = 16f / 9f
@@ -237,23 +280,28 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fsPreviewApprovalBar: LinearLayout
     private lateinit var fsPreviewApprovalInfo: TextView
     private lateinit var fsPreviewApproveBtnText: TextView
-    private var isScrubbing = false
-    private var scrubTargetMs = 0L
-    private var lastScrubSeekSentAtMs = 0L
-    private val pendingScrubSeekRunnable = Runnable {
-        val player = exoPlayer ?: return@Runnable
-        if (!isScrubbing || selectedVideos.isEmpty()) return@Runnable
-        lastScrubSeekSentAtMs = android.os.SystemClock.uptimeMillis()
-        player.seekTo(scrubTargetMs)
-    }
-    private var frameHoldDelta = 0
-    private val frameHoldRunnable = object : Runnable {
-        override fun run() {
-            if (frameHoldDelta != 0) {
-                stepFrame(frameHoldDelta)
-                uiHandler.postDelayed(this, 85L)
-            }
-        }
+    private var portraitJogWheel: JogWheelView? = null
+    private var fullscreenJogWheel: JogWheelView? = null
+    @Volatile private var lastRenderedFramePtsUs: Long = -1L
+    @Volatile private var prevRenderedFramePtsUs: Long = -1L
+    @Volatile private var observedFrameDeltaUs: Long = 0L
+    @Volatile private var playbackSeekGeneration: Long = 0L
+    private var activeSeekGeneration: Long = 0L
+    private var virtualScrubPosUs: Long = -1L
+    private var lastRequestedSeekMs: Long = -1L
+    private var isJogInteracting: Boolean = false
+    private var didMultiFrameScrubDuringInteraction: Boolean = false
+    private var isSeekInFlight: Boolean = false
+    private var isDispatchingOwnSeek: Boolean = false
+    private var dispatchedSeekMs: Long = -1L
+    private var pendingQueuedSeekMs: Long = -1L
+    private var holdGraceUntilUptimeMs: Long = 0L
+    private var pendingStepRetryDir: Int = 0
+    private var pendingStepRetryOriginPtsUs: Long = -1L
+    private var pendingStepRetryCount: Int = 0
+    private var lastEmptyVideoToastUptimeMs: Long = 0L
+    private val seekWatchdogRunnable = Runnable {
+        onSeekSettled(activeSeekGeneration)
     }
 
     // Contextual panels
@@ -342,14 +390,18 @@ class MainActivity : AppCompatActivity() {
     private val playbackTicker = object : Runnable {
         override fun run() {
             val player = exoPlayer
-            if (player != null && selectedVideos.isNotEmpty() && !isScrubbing) {
-                val pos = player.currentPosition.coerceAtLeast(0L)
-                timelineTrimView.updatePlayhead(pos)
-                val counterText = buildLiveCounterText(pos)
-                liveTimeText.text = counterText
-                if (isFullscreen) {
-                    fullscreenTimeText.text = counterText
+            if (player != null && selectedVideos.isNotEmpty() &&
+                !isJogInteracting && !isSeekInFlight &&
+                pendingQueuedSeekMs < 0L &&
+                SystemClock.uptimeMillis() >= holdGraceUntilUptimeMs
+            ) {
+                val pos = if (player.isPlaying) {
+                    virtualScrubPosUs = -1L
+                    player.currentPosition.coerceAtLeast(0L)
+                } else {
+                    currentEffectivePositionMs()
                 }
+                updatePlayheadAndCounters(pos)
             }
             uiHandler.postDelayed(this, 80L)
         }
@@ -870,15 +922,19 @@ class MainActivity : AppCompatActivity() {
                 marginEnd = 6.dp()
             }
             onInteractionStart = {
-                beginScrub()
+                beginJogInteraction()
+            }
+            onStepSingleFrame = { dir ->
+                stepSingleFrame(dir)
             }
             onStepFrame = { delta ->
                 scrubByFrames(delta)
             }
             onInteractionEnd = {
-                endScrub()
+                endJogInteraction()
             }
         }
+        portraitJogWheel = jogWheelView
 
         val miniChipBg = GradientDrawable().apply {
             setColor(appliedTheme.chip)
@@ -944,14 +1000,17 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            onRangeChanged = { startMs, _, fromUser ->
+            onRangeChanged = { _, _, _ ->
                 hasUserRange = true
                 timeFilterEnabled = true
-                if (fromUser) {
-                    exoPlayer?.seekTo(startMs)
-                }
                 updateActiveFiltersUi()
                 refreshCounterNow()
+            }
+            onHandleScrubbed = { targetMs ->
+                previewTimelineHandleMs(targetMs)
+            }
+            onHandleScrubEnded = {
+                endJogInteraction()
             }
         }
         trimPanel.addView(timelineTrimView)
@@ -2416,15 +2475,19 @@ class MainActivity : AppCompatActivity() {
                 marginEnd = 8.dp()
             }
             onInteractionStart = {
-                beginScrub()
+                beginJogInteraction()
+            }
+            onStepSingleFrame = { dir ->
+                stepSingleFrame(dir)
             }
             onStepFrame = { delta ->
                 scrubByFrames(delta)
             }
             onInteractionEnd = {
-                endScrub()
+                endJogInteraction()
             }
         }
+        fullscreenJogWheel = fsJogWheelView
 
         fullscreenSpeedBtn = TextView(this).apply {
             text = formatSpeedShort(currentSpeed)
@@ -2781,9 +2844,11 @@ class MainActivity : AppCompatActivity() {
                     hasUserRange = true
                     timeFilterEnabled = true
                     timelineTrimView.updateRange(newStart, newEnd, notify = false)
-                    exoPlayer?.seekTo(newStart)
+                    val clampedStart = newStart.coerceIn(0L, currentPlayerMaxPosMs())
+                    virtualScrubPosUs = clampedStart * 1000L
+                    requestCoalescedExactSeek(clampedStart)
                     updateActiveFiltersUi()
-                    refreshCounterNow()
+                    updatePlayheadAndCounters(clampedStart)
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -2982,11 +3047,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         FloatingBridge.getStatusSummary = {
-            val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
             if (selectedVideos.isEmpty()) {
                 getString(R.string.floating_ready)
             } else {
-                buildLiveCounterText(pos)
+                buildLiveCounterText(currentEffectivePositionMs())
             }
         }
     }
@@ -3307,11 +3371,19 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (!typingInField && selectedVideos.isNotEmpty()) {
-                    stepFrame(-1)
+                    if (event.repeatCount == 0) {
+                        stepSingleFrame(-1)
+                    } else {
+                        scrubByFrames(-JogWheelView.computeHoldFramesPerStep(event.repeatCount))
+                    }
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> if (!typingInField && selectedVideos.isNotEmpty()) {
-                    stepFrame(1)
+                    if (event.repeatCount == 0) {
+                        stepSingleFrame(1)
+                    } else {
+                        scrubByFrames(JogWheelView.computeHoldFramesPerStep(event.repeatCount))
+                    }
                     return true
                 }
                 KeyEvent.KEYCODE_I -> if (!typingInField && selectedVideos.isNotEmpty()) {
@@ -3326,6 +3398,11 @@ class MainActivity : AppCompatActivity() {
                     undoLastRemovedSegment()
                     return true
                 }
+            }
+        } else if (event.action == KeyEvent.ACTION_UP) {
+            if ((event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) && isJogInteracting) {
+                endJogInteraction()
+                return true
             }
         }
         return super.dispatchKeyEvent(event)
@@ -3560,7 +3637,92 @@ class MainActivity : AppCompatActivity() {
             playerView.player = player
             player.setSeekParameters(SeekParameters.EXACT)
             player.setPlaybackSpeed(currentSpeed)
+            player.setVideoFrameMetadataListener { presentationTimeUs, _, format, _ ->
+                val prevPts = prevRenderedFramePtsUs
+                if (prevPts >= 0L) {
+                    val delta = abs(presentationTimeUs - prevPts)
+                    if (delta in 4_000L..150_000L) {
+                        val curObs = observedFrameDeltaUs
+                        observedFrameDeltaUs = if (curObs <= 0L) {
+                            delta
+                        } else {
+                            ((curObs * 3L + delta) / 4L)
+                        }
+                    }
+                }
+                prevRenderedFramePtsUs = presentationTimeUs
+                lastRenderedFramePtsUs = presentationTimeUs
+                val genAtRender = playbackSeekGeneration
+                val reportedFps = format.frameRate
+
+                uiHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    if (reportedFps > 1f && reportedFps.isFinite()) {
+                        currentFps = reportedFps.roundToInt().coerceIn(10, 120)
+                    }
+                    val p = exoPlayer ?: return@post
+                    if (!p.isPlaying && !p.playWhenReady) {
+                        val retryDir = pendingStepRetryDir
+                        val originPts = pendingStepRetryOriginPtsUs
+                        val sameOrWrongSide = (retryDir < 0 && presentationTimeUs >= originPts) ||
+                            (retryDir > 0 && presentationTimeUs <= originPts)
+                        if (retryDir != 0 && originPts >= 0L && sameOrWrongSide &&
+                            pendingStepRetryCount < 3 && genAtRender == activeSeekGeneration &&
+                            pendingQueuedSeekMs < 0L && !isJogInteracting
+                        ) {
+                            pendingStepRetryCount++
+                            val maxPos = currentPlayerMaxPosMs(p)
+                            val retryTarget = computeSingleFrameTargetMs(
+                                direction = retryDir,
+                                currentPosMs = ((originPts + 500L) / 1000L).coerceAtLeast(0L),
+                                playerCurrentPosMs = p.currentPosition.coerceAtLeast(0L),
+                                lastRenderedPtsUs = originPts,
+                                observedDeltaUs = observedFrameDeltaUs,
+                                nominalStepMs = computeFrameStepMs(currentFps),
+                                maxPosMs = maxPos,
+                                retryMultiplier = 1 shl pendingStepRetryCount
+                            )
+                            val atBoundary = (retryDir < 0 && originPts <= 1_000L) ||
+                                (retryDir > 0 && ((originPts + 500L) / 1000L) >= maxPos)
+                            if (!atBoundary) {
+                                virtualScrubPosUs = retryTarget * 1000L
+                                dispatchExactSeekNow(retryTarget)
+                                return@post
+                            }
+                        }
+                        if (genAtRender == activeSeekGeneration) {
+                            pendingStepRetryDir = 0
+                            pendingStepRetryOriginPtsUs = -1L
+                            pendingStepRetryCount = 0
+                            onSeekSettled(genAtRender)
+                            if (!isJogInteracting && !isSeekInFlight && pendingQueuedSeekMs < 0L) {
+                                val exactMs = ((presentationTimeUs + 500L) / 1000L).coerceAtLeast(0L)
+                                virtualScrubPosUs = presentationTimeUs.coerceAtLeast(0L)
+                                updatePlayheadAndCounters(exactMs)
+                            }
+                        }
+                    }
+                }
+            }
             player.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying) {
+                        virtualScrubPosUs = -1L
+                        pendingStepRetryDir = 0
+                        pendingStepRetryOriginPtsUs = -1L
+                        pendingStepRetryCount = 0
+                    }
+                }
+
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    lastRenderedFramePtsUs = -1L
+                    prevRenderedFramePtsUs = -1L
+                    virtualScrubPosUs = -1L
+                    pendingStepRetryDir = 0
+                    pendingStepRetryOriginPtsUs = -1L
+                    pendingStepRetryCount = 0
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY && player.duration > 0L) {
                         if (!isPreviewActive && selectedVideos.size == 1 && !hasUserRange && player.duration != currentDurationMs) {
@@ -3568,8 +3730,29 @@ class MainActivity : AppCompatActivity() {
                             timelineTrimView.setDurationAndRange(currentDurationMs, 0L, currentDurationMs)
                             refreshCounterNow()
                         }
-                    } else if (playbackState == Player.STATE_ENDED && isPreviewActive) {
-                        player.pause()
+                    } else if (playbackState == Player.STATE_ENDED) {
+                        if (isPreviewActive) {
+                            player.pause()
+                        }
+                        if (isSeekInFlight) {
+                            onSeekSettled(activeSeekGeneration)
+                        }
+                    }
+                }
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                        !isDispatchingOwnSeek && !isJogInteracting &&
+                        !isSeekInFlight && pendingQueuedSeekMs < 0L &&
+                        SystemClock.uptimeMillis() >= holdGraceUntilUptimeMs
+                    ) {
+                        val newMs = newPosition.positionMs.coerceAtLeast(0L)
+                        virtualScrubPosUs = newMs * 1000L
+                        updatePlayheadAndCounters(newMs)
                     }
                 }
 
@@ -3581,7 +3764,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             rawRatio
                         }
-                        if (orientedRatio in 0.25f..4.0f && kotlin.math.abs(orientedRatio - currentVideoAspectRatio) > 0.01f) {
+                        if (orientedRatio in 0.25f..4.0f && abs(orientedRatio - currentVideoAspectRatio) > 0.01f) {
                             currentVideoAspectRatio = orientedRatio
                             previewWrapper.post { updatePlayerAspectLayout() }
                         }
@@ -3592,7 +3775,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVideosUpdated() {
-        cancelPendingScrub()
+        cancelJogAndScrub()
+        virtualScrubPosUs = -1L
+        lastRenderedFramePtsUs = -1L
+        prevRenderedFramePtsUs = -1L
+        observedFrameDeltaUs = 0L
         previewJob?.cancel()
         previewJob = null
         isGeneratingPreview = false
@@ -3606,7 +3793,7 @@ class MainActivity : AppCompatActivity() {
         if (firstUri != null) {
             val meta = readVideoMetadata(firstUri)
             currentDurationMs = max(1000L, meta.durationMs)
-            currentFps = meta.fps.coerceIn(15, 120)
+            currentFps = meta.fps.coerceIn(10, 120)
             currentVideoAspectRatio = meta.aspectRatio
             if (!hasUserRange) {
                 timelineTrimView.setDurationAndRange(currentDurationMs, 0L, currentDurationMs)
@@ -3630,18 +3817,49 @@ class MainActivity : AppCompatActivity() {
         return try {
             retriever.setDataSource(this, uri)
             val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 30_000L
-            val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
-                ?.toFloatOrNull()?.roundToInt() ?: 30
+            val extractorFps = detectVideoTrackFps(uri)
+            val frameCountFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                ?.toLongOrNull()?.takeIf { it > 0L && dur > 0L }
+                ?.let { ((it * 1000.0) / dur.toDouble()).roundToInt() }
+                ?.takeIf { it in 10..240 }
+            val captureFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                ?.toFloatOrNull()?.roundToInt()?.takeIf { it in 10..240 }
+            val fps = (extractorFps ?: frameCountFps ?: captureFps ?: 30).coerceIn(10, 120)
             val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             val (w, h) = if (rot == 90 || rot == 270) rawH to rawW else rawW to rawH
             val ratio = if (w > 0 && h > 0) (w.toFloat() / h.toFloat()).coerceIn(0.25f, 4.0f) else DEFAULT_VIDEO_RATIO
-            VideoMeta(dur, if (fps > 0) fps else 30, ratio)
+            VideoMeta(dur, fps, ratio)
         } catch (_: Exception) {
             VideoMeta(30_000L, 30, DEFAULT_VIDEO_RATIO)
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    private fun detectVideoTrackFps(uri: Uri): Int? {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(this, uri, null)
+            var foundFps: Int? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                    val fpsVal = runCatching { format.getFloat(MediaFormat.KEY_FRAME_RATE).roundToInt() }
+                        .getOrElse { runCatching { format.getInteger(MediaFormat.KEY_FRAME_RATE) }.getOrNull() }
+                    if (fpsVal != null && fpsVal in 10..240) {
+                        foundFps = fpsVal
+                        break
+                    }
+                }
+            }
+            foundFps
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 
@@ -3749,13 +3967,74 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun currentPlayerMaxPosMs(player: ExoPlayer? = exoPlayer): Long {
+        return (player?.duration?.takeIf { it > 0L } ?: currentDurationMs).coerceAtLeast(0L)
+    }
+
+    private fun effectiveFrameUs(): Long {
+        val obs = observedFrameDeltaUs
+        return if (obs in 4_000L..150_000L) obs else (computeFrameStepMs(currentFps) * 1000L)
+    }
+
+    private fun currentEffectivePositionUs(): Long {
+        val player = exoPlayer ?: return 0L
+        val maxUs = currentPlayerMaxPosMs(player) * 1000L
+        if (player.isPlaying) {
+            return (player.currentPosition.coerceAtLeast(0L) * 1000L).coerceAtMost(maxUs)
+        }
+        if (virtualScrubPosUs >= 0L) {
+            return virtualScrubPosUs.coerceIn(0L, maxUs)
+        }
+        val pts = lastRenderedFramePtsUs
+        if (pts >= 0L) {
+            return pts.coerceIn(0L, maxUs)
+        }
+        return (player.currentPosition.coerceAtLeast(0L) * 1000L).coerceAtMost(maxUs)
+    }
+
+    private fun currentEffectivePositionMs(): Long {
+        return ((currentEffectivePositionUs() + 500L) / 1000L).coerceAtLeast(0L)
+    }
+
+    private fun updatePlayheadAndCounters(posMs: Long) {
+        val clamped = posMs.coerceIn(0L, currentPlayerMaxPosMs())
+        timelineTrimView.updatePlayhead(clamped)
+        val counterText = buildLiveCounterText(clamped)
+        liveTimeText.text = counterText
+        if (::fullscreenTimeText.isInitialized) {
+            fullscreenTimeText.text = counterText
+        }
+    }
+
+    private fun showChooseVideoToastThrottled() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastEmptyVideoToastUptimeMs >= 1500L) {
+            lastEmptyVideoToastUptimeMs = now
+            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun preparePausedForScrub(player: ExoPlayer) {
+        if (isPreviewActive || isGeneratingPreview) {
+            stopLivePreview()
+        }
+        if (player.playbackState == Player.STATE_IDLE && selectedVideos.isNotEmpty()) {
+            player.prepare()
+        }
+        if (player.playWhenReady || player.isPlaying) {
+            player.pause()
+        }
+        player.setSeekParameters(SeekParameters.EXACT)
+        playerView.hideController()
+    }
+
     private fun markStartFromPlayback() {
         val player = exoPlayer
         if (player == null || selectedVideos.isEmpty()) {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
             return
         }
-        val pos = player.currentPosition.coerceIn(0L, max(0L, currentDurationMs - 100L))
+        val pos = currentEffectivePositionMs().coerceIn(0L, max(0L, currentDurationMs - 100L))
         val newEnd = if (timelineTrimView.endMs <= pos + 100L) currentDurationMs else timelineTrimView.endMs
         hasUserRange = true
         timeFilterEnabled = true
@@ -3771,7 +4050,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val safeMax = max(100L, currentDurationMs)
-        val pos = player.currentPosition.coerceIn(100L, safeMax)
+        val pos = currentEffectivePositionMs().coerceIn(100L, safeMax)
         val newStart = if (timelineTrimView.startMs >= pos - 100L) 0L else timelineTrimView.startMs
         hasUserRange = true
         timeFilterEnabled = true
@@ -3780,106 +4059,216 @@ class MainActivity : AppCompatActivity() {
         refreshCounterNow()
     }
 
-    private fun beginScrub() {
+    private fun beginJogInteraction() {
         val player = exoPlayer ?: return
         if (selectedVideos.isEmpty()) return
-        if (isPreviewActive || isGeneratingPreview) {
-            stopLivePreview()
+        val wasPlaying = player.isPlaying || player.playWhenReady
+        preparePausedForScrub(player)
+        pendingStepRetryDir = 0
+        pendingStepRetryOriginPtsUs = -1L
+        pendingStepRetryCount = 0
+        didMultiFrameScrubDuringInteraction = false
+        if (!isJogInteracting) {
+            if (wasPlaying || virtualScrubPosUs < 0L) {
+                val pts = lastRenderedFramePtsUs
+                val maxUs = currentPlayerMaxPosMs(player) * 1000L
+                virtualScrubPosUs = if (pts >= 0L) {
+                    pts.coerceIn(0L, maxUs)
+                } else {
+                    (player.currentPosition.coerceAtLeast(0L) * 1000L).coerceAtMost(maxUs)
+                }
+            }
+            isJogInteracting = true
         }
-        if (player.isPlaying) {
-            player.pause()
+    }
+
+    private fun stepSingleFrame(direction: Int) {
+        val player = exoPlayer
+        if (player == null || selectedVideos.isEmpty()) {
+            showChooseVideoToastThrottled()
+            return
         }
-        val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
-        if (!isScrubbing) {
-            scrubTargetMs = player.currentPosition.coerceIn(0L, maxPos)
-            lastScrubSeekSentAtMs = 0L
-            isScrubbing = true
+        val dir = if (direction >= 0) 1 else -1
+        val wasPlaying = player.isPlaying || player.playWhenReady
+        preparePausedForScrub(player)
+        val maxPos = currentPlayerMaxPosMs(player)
+        val maxUs = maxPos * 1000L
+        val nominalStepMs = computeFrameStepMs(currentFps)
+        val stepUs = effectiveFrameUs()
+
+        if (!isSeekInFlight && pendingQueuedSeekMs < 0L) {
+            val anchorPtsUs = when {
+                lastRenderedFramePtsUs >= 0L -> lastRenderedFramePtsUs
+                !wasPlaying && virtualScrubPosUs >= 0L -> virtualScrubPosUs
+                else -> -1L
+            }
+            val curMs = currentEffectivePositionMs()
+            val targetMs = computeSingleFrameTargetMs(
+                direction = dir,
+                currentPosMs = curMs,
+                playerCurrentPosMs = player.currentPosition.coerceAtLeast(0L),
+                lastRenderedPtsUs = anchorPtsUs,
+                observedDeltaUs = observedFrameDeltaUs,
+                nominalStepMs = nominalStepMs,
+                maxPosMs = maxPos
+            )
+            pendingStepRetryDir = if (anchorPtsUs >= 0L) dir else 0
+            pendingStepRetryOriginPtsUs = anchorPtsUs
+            pendingStepRetryCount = 0
+            val baseUs = if (anchorPtsUs >= 0L) anchorPtsUs else curMs * 1000L
+            virtualScrubPosUs = (baseUs + dir * stepUs).coerceIn(0L, maxUs)
+            lastRequestedSeekMs = targetMs
+            holdGraceUntilUptimeMs = SystemClock.uptimeMillis() + HOLD_SETTLE_GRACE_MS
+            updatePlayheadAndCounters(currentEffectivePositionMs())
+            requestCoalescedExactSeek(targetMs)
+        } else {
+            pendingStepRetryDir = 0
+            pendingStepRetryOriginPtsUs = -1L
+            pendingStepRetryCount = 0
+            val baseUs = currentEffectivePositionUs()
+            virtualScrubPosUs = (baseUs + dir * stepUs).coerceIn(0L, maxUs)
+            val targetMs = ((virtualScrubPosUs - stepUs / 2L).coerceAtLeast(0L) / 1000L).coerceIn(0L, maxPos)
+            lastRequestedSeekMs = targetMs
+            holdGraceUntilUptimeMs = SystemClock.uptimeMillis() + HOLD_SETTLE_GRACE_MS
+            updatePlayheadAndCounters(currentEffectivePositionMs())
+            requestCoalescedExactSeek(targetMs)
         }
-        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
     }
 
     private fun scrubByFrames(deltaFrames: Int) {
         val player = exoPlayer
         if (player == null || selectedVideos.isEmpty()) {
-            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
+            showChooseVideoToastThrottled()
             return
         }
-        if (!isScrubbing) {
-            beginScrub()
+        if (deltaFrames == 0) return
+        if (!isJogInteracting) {
+            beginJogInteraction()
         }
-        if (player.isPlaying) {
-            player.pause()
-        }
-        val stepMs = computeFrameStepMs(currentFps)
-        val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
-        scrubTargetMs = (scrubTargetMs + deltaFrames * stepMs).coerceIn(0L, maxPos)
-        timelineTrimView.updatePlayhead(scrubTargetMs)
-        val counterText = buildLiveCounterText(scrubTargetMs)
-        liveTimeText.text = counterText
-        if (isFullscreen && ::fullscreenTimeText.isInitialized) {
-            fullscreenTimeText.text = counterText
-        }
+        preparePausedForScrub(player)
+        didMultiFrameScrubDuringInteraction = true
+        pendingStepRetryDir = 0
+        pendingStepRetryOriginPtsUs = -1L
+        pendingStepRetryCount = 0
 
-        val now = android.os.SystemClock.uptimeMillis()
-        val elapsed = now - lastScrubSeekSentAtMs
-        uiHandler.removeCallbacks(pendingScrubSeekRunnable)
-        if (elapsed >= SCRUB_SEEK_INTERVAL_MS) {
-            lastScrubSeekSentAtMs = now
-            player.seekTo(scrubTargetMs)
-        } else {
-            uiHandler.postDelayed(pendingScrubSeekRunnable, SCRUB_SEEK_INTERVAL_MS - elapsed)
+        val maxPos = currentPlayerMaxPosMs(player)
+        val maxUs = maxPos * 1000L
+        val stepUs = effectiveFrameUs()
+        val baseUs = currentEffectivePositionUs()
+        virtualScrubPosUs = (baseUs + deltaFrames.toLong() * stepUs).coerceIn(0L, maxUs)
+        val targetMs = ((virtualScrubPosUs - stepUs / 2L).coerceAtLeast(0L) / 1000L).coerceIn(0L, maxPos)
+        lastRequestedSeekMs = targetMs
+        holdGraceUntilUptimeMs = SystemClock.uptimeMillis() + HOLD_SETTLE_GRACE_MS
+        updatePlayheadAndCounters(currentEffectivePositionMs())
+        requestCoalescedExactSeek(targetMs)
+    }
+
+    private fun previewTimelineHandleMs(targetMs: Long) {
+        val player = exoPlayer ?: return
+        if (selectedVideos.isEmpty()) return
+        if (!isJogInteracting) {
+            beginJogInteraction()
+        }
+        preparePausedForScrub(player)
+        didMultiFrameScrubDuringInteraction = true
+        pendingStepRetryDir = 0
+        pendingStepRetryOriginPtsUs = -1L
+        pendingStepRetryCount = 0
+
+        val clamped = targetMs.coerceIn(0L, currentPlayerMaxPosMs(player))
+        virtualScrubPosUs = clamped * 1000L
+        lastRequestedSeekMs = clamped
+        holdGraceUntilUptimeMs = SystemClock.uptimeMillis() + HOLD_SETTLE_GRACE_MS
+        updatePlayheadAndCounters(clamped)
+        requestCoalescedExactSeek(clamped)
+    }
+
+    private fun requestCoalescedExactSeek(targetMs: Long) {
+        val player = exoPlayer ?: return
+        if (selectedVideos.isEmpty()) return
+        val clamped = targetMs.coerceIn(0L, currentPlayerMaxPosMs(player))
+        if (!isSeekInFlight) {
+            pendingQueuedSeekMs = -1L
+            dispatchExactSeekNow(clamped)
+        } else if (clamped != dispatchedSeekMs) {
+            pendingQueuedSeekMs = clamped
         }
     }
 
-    private fun endScrub() {
-        val wasScrubbing = isScrubbing
-        uiHandler.removeCallbacks(pendingScrubSeekRunnable)
-        isScrubbing = false
+    private fun dispatchExactSeekNow(targetMs: Long) {
         val player = exoPlayer ?: return
-        player.setSeekParameters(SeekParameters.EXACT)
-        if (wasScrubbing && selectedVideos.isNotEmpty()) {
-            val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
-            val exactTarget = scrubTargetMs.coerceIn(0L, maxPos)
-            player.seekTo(exactTarget)
-            timelineTrimView.updatePlayhead(exactTarget)
-            val counterText = buildLiveCounterText(exactTarget)
-            liveTimeText.text = counterText
-            if (isFullscreen && ::fullscreenTimeText.isInitialized) {
-                fullscreenTimeText.text = counterText
+        if (selectedVideos.isEmpty()) return
+        val clamped = targetMs.coerceIn(0L, currentPlayerMaxPosMs(player))
+        uiHandler.removeCallbacks(seekWatchdogRunnable)
+        val gen = ++activeSeekGeneration
+        isSeekInFlight = true
+        dispatchedSeekMs = clamped
+        runCatching {
+            Handler(player.playbackLooper).post {
+                playbackSeekGeneration = gen
             }
+        }
+        isDispatchingOwnSeek = true
+        try {
+            player.seekTo(clamped)
+        } finally {
+            isDispatchingOwnSeek = false
+        }
+        uiHandler.postDelayed(seekWatchdogRunnable, SEEK_WATCHDOG_MS)
+    }
+
+    private fun onSeekSettled(settledGeneration: Long) {
+        if (settledGeneration != activeSeekGeneration) return
+        uiHandler.removeCallbacks(seekWatchdogRunnable)
+        val nextTarget = pendingQueuedSeekMs
+        if (nextTarget >= 0L) {
+            pendingQueuedSeekMs = -1L
+            if (nextTarget != dispatchedSeekMs) {
+                dispatchExactSeekNow(nextTarget)
+                return
+            }
+        }
+        isSeekInFlight = false
+        holdGraceUntilUptimeMs = max(holdGraceUntilUptimeMs, SystemClock.uptimeMillis() + 120L)
+    }
+
+    private fun endJogInteraction() {
+        val wasInteracting = isJogInteracting
+        val hadMultiScrub = didMultiFrameScrubDuringInteraction
+        isJogInteracting = false
+        didMultiFrameScrubDuringInteraction = false
+        if (!wasInteracting) return
+        holdGraceUntilUptimeMs = SystemClock.uptimeMillis() + HOLD_SETTLE_GRACE_MS
+        val player = exoPlayer ?: return
+        if (selectedVideos.isEmpty()) return
+        player.setSeekParameters(SeekParameters.EXACT)
+        if (hadMultiScrub && lastRequestedSeekMs >= 0L) {
+            val clamped = lastRequestedSeekMs.coerceIn(0L, currentPlayerMaxPosMs(player))
+            if (clamped != dispatchedSeekMs && clamped != pendingQueuedSeekMs) {
+                requestCoalescedExactSeek(clamped)
+            }
+            updatePlayheadAndCounters(currentEffectivePositionMs())
         }
     }
 
     private fun cancelPendingScrub() {
-        uiHandler.removeCallbacks(pendingScrubSeekRunnable)
-        if (isScrubbing) {
-            isScrubbing = false
-            exoPlayer?.setSeekParameters(SeekParameters.EXACT)
-        }
+        uiHandler.removeCallbacks(seekWatchdogRunnable)
+        isJogInteracting = false
+        didMultiFrameScrubDuringInteraction = false
+        isSeekInFlight = false
+        pendingQueuedSeekMs = -1L
+        dispatchedSeekMs = -1L
+        lastRequestedSeekMs = -1L
+        pendingStepRetryDir = 0
+        pendingStepRetryOriginPtsUs = -1L
+        pendingStepRetryCount = 0
+        exoPlayer?.setSeekParameters(SeekParameters.EXACT)
     }
 
-    private fun stepFrame(deltaFrames: Int) {
-        val player = exoPlayer
-        if (player == null || selectedVideos.isEmpty()) {
-            Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun cancelJogAndScrub() {
+        portraitJogWheel?.cancelInteraction()
+        fullscreenJogWheel?.cancelInteraction()
         cancelPendingScrub()
-        if (player.isPlaying) {
-            player.pause()
-        }
-        player.setSeekParameters(SeekParameters.EXACT)
-        val stepMs = computeFrameStepMs(currentFps)
-        val maxPos = if (player.duration > 0L) player.duration else currentDurationMs
-        val targetMs = (player.currentPosition + deltaFrames * stepMs).coerceIn(0L, maxPos)
-        scrubTargetMs = targetMs
-        player.seekTo(targetMs)
-        timelineTrimView.updatePlayhead(targetMs)
-        val counterText = buildLiveCounterText(targetMs)
-        liveTimeText.text = counterText
-        if (isFullscreen && ::fullscreenTimeText.isInitialized) {
-            fullscreenTimeText.text = counterText
-        }
     }
 
     private fun markRemoveStartFromPlayback() {
@@ -3888,7 +4277,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.toast_choose_video), Toast.LENGTH_SHORT).show()
             return
         }
-        val pos = player.currentPosition.coerceIn(0L, max(0L, currentDurationMs - SegmentRemover.MIN_SEGMENT_MS))
+        val pos = currentEffectivePositionMs().coerceIn(0L, max(0L, currentDurationMs - SegmentRemover.MIN_SEGMENT_MS))
         pendingRemoveStartMs = pos
         timelineTrimView.setPendingRemoveStart(pos)
         updateRemovedSegmentsUi()
@@ -3905,7 +4294,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.toast_mark_remove_start_first), Toast.LENGTH_SHORT).show()
             return
         }
-        val segEnd = player.currentPosition.coerceIn(0L, currentDurationMs)
+        val segEnd = currentEffectivePositionMs().coerceIn(0L, currentDurationMs)
         if (segEnd - segStart < SegmentRemover.MIN_SEGMENT_MS) {
             Toast.makeText(this, getString(R.string.toast_invalid_time), Toast.LENGTH_SHORT).show()
             return
@@ -3997,38 +4386,6 @@ class MainActivity : AppCompatActivity() {
                 removedSegmentsCaption.visibility = View.GONE
             }
         }
-    }
-
-    private fun attachFrameHoldListener(view: View, deltaFrames: Int) {
-        view.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    if (isPreviewActive || isGeneratingPreview) stopLivePreview()
-                    v.isPressed = true
-                    stepFrame(deltaFrames)
-                    frameHoldDelta = deltaFrames
-                    uiHandler.removeCallbacks(frameHoldRunnable)
-                    uiHandler.postDelayed(frameHoldRunnable, 300L)
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.isPressed = false
-                    stopFrameHold()
-                    if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        v.performClick()
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-        // Keep accessibility/keyboard clicks working without double-stepping after touch hold
-        view.setOnClickListener { }
-    }
-
-    private fun stopFrameHold() {
-        frameHoldDelta = 0
-        uiHandler.removeCallbacks(frameHoldRunnable)
     }
 
     private fun updatePreviewButtonsUi() {
@@ -4127,10 +4484,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        stopFrameHold()
+        cancelJogAndScrub()
+        prePreviewPosMs = currentEffectivePositionMs()
         player.pause()
         prePreviewMediaIndex = player.currentMediaItemIndex.coerceIn(0, selectedVideos.lastIndex)
-        prePreviewPosMs = player.currentPosition.coerceAtLeast(0L)
         prePreviewAspectRatio = currentVideoAspectRatio
 
         cleanupPreviewFile()
@@ -4309,10 +4666,18 @@ class MainActivity : AppCompatActivity() {
                 updatePreviewButtonsUi()
                 setPreviewApprovalVisible(true, infoLabel, approveLabel)
 
+                virtualScrubPosUs = -1L
+                lastRenderedFramePtsUs = -1L
+                prevRenderedFramePtsUs = -1L
                 player.setMediaItem(MediaItem.fromUri(previewUri))
                 player.setPlaybackSpeed(currentSpeed)
                 player.prepare()
-                player.seekTo(0, 0L)
+                isDispatchingOwnSeek = true
+                try {
+                    player.seekTo(0, 0L)
+                } finally {
+                    isDispatchingOwnSeek = false
+                }
                 player.play()
                 previewWrapper.post { updatePlayerAspectLayout() }
             }.onFailure { err ->
@@ -4472,16 +4837,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restorePlayerAfterPreview() {
+        cancelJogAndScrub()
         currentVideoAspectRatio = prePreviewAspectRatio
         cropOverlayView.visibility = if (currentMode == EditMode.CROP) View.VISIBLE else View.GONE
         val player = exoPlayer ?: return
         if (selectedVideos.isNotEmpty()) {
+            val restoredPos = prePreviewPosMs.coerceAtLeast(0L)
+            lastRenderedFramePtsUs = -1L
+            prevRenderedFramePtsUs = -1L
+            virtualScrubPosUs = restoredPos * 1000L
             val mediaItems = selectedVideos.map { MediaItem.fromUri(it) }
             player.setMediaItems(mediaItems)
             player.setPlaybackSpeed(currentSpeed)
+            player.setSeekParameters(SeekParameters.EXACT)
             player.prepare()
             val safeIdx = prePreviewMediaIndex.coerceIn(0, selectedVideos.lastIndex)
-            player.seekTo(safeIdx, prePreviewPosMs.coerceAtLeast(0L))
+            isDispatchingOwnSeek = true
+            try {
+                player.seekTo(safeIdx, restoredPos)
+            } finally {
+                isDispatchingOwnSeek = false
+            }
             player.pause()
         }
         previewWrapper.post { updatePlayerAspectLayout() }
@@ -4544,7 +4920,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshCounterNow() {
-        val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val pos = if (selectedVideos.isNotEmpty()) currentEffectivePositionMs() else 0L
         val text = buildLiveCounterText(pos)
         liveTimeText.text = text
         if (::fullscreenTimeText.isInitialized) {
@@ -4817,7 +5193,7 @@ class MainActivity : AppCompatActivity() {
         outState.putFloat(KEY_VIDEO_RATIO, currentVideoAspectRatio)
         outState.putFloat(KEY_SPEED, currentSpeed)
         outState.putBoolean(KEY_HAS_RANGE, hasUserRange)
-        outState.putLong(KEY_PLAY_POS, exoPlayer?.currentPosition ?: 0L)
+        outState.putLong(KEY_PLAY_POS, if (selectedVideos.isNotEmpty()) currentEffectivePositionMs() else 0L)
         outState.putBoolean(KEY_IS_PLAYING, exoPlayer?.isPlaying == true)
         outState.putInt(KEY_MEDIA_INDEX, exoPlayer?.currentMediaItemIndex ?: 0)
         outState.putInt(KEY_CROP_PRESET, cropSpinner.selectedItemPosition)
@@ -4851,7 +5227,7 @@ class MainActivity : AppCompatActivity() {
             selectedVideos.addAll(uris.map { Uri.parse(it) })
         }
         currentDurationMs = state.getLong(KEY_DUR_MS, 30_000L)
-        currentFps = state.getInt(KEY_FPS, 30)
+        currentFps = state.getInt(KEY_FPS, 30).coerceIn(10, 120)
         currentVideoAspectRatio = state.getFloat(KEY_VIDEO_RATIO, DEFAULT_VIDEO_RATIO).coerceIn(0.25f, 4.0f)
         currentSpeed = state.getFloat(KEY_SPEED, 1.0f)
         hasUserRange = state.getBoolean(KEY_HAS_RANGE, false)
@@ -4903,7 +5279,13 @@ class MainActivity : AppCompatActivity() {
             val savedMediaIdx = state.getInt(KEY_MEDIA_INDEX, 0).coerceIn(0, selectedVideos.lastIndex)
             val savedPos = state.getLong(KEY_PLAY_POS, 0L).coerceAtLeast(0L)
             val wasPlaying = state.getBoolean(KEY_IS_PLAYING, false)
-            exoPlayer?.seekTo(savedMediaIdx, savedPos)
+            virtualScrubPosUs = if (wasPlaying) -1L else savedPos * 1000L
+            isDispatchingOwnSeek = true
+            try {
+                exoPlayer?.seekTo(savedMediaIdx, savedPos)
+            } finally {
+                isDispatchingOwnSeek = false
+            }
             exoPlayer?.playWhenReady = wasPlaying
             rebuildMergeOrderList()
         }
@@ -4980,24 +5362,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        cancelPendingScrub()
-        stopFrameHold()
+        cancelJogAndScrub()
         releaseScreenWakeLock()
         super.onPause()
     }
 
     override fun onStop() {
         super.onStop()
-        cancelPendingScrub()
-        stopFrameHold()
+        cancelJogAndScrub()
         releaseScreenWakeLock()
         uiHandler.removeCallbacks(playbackTicker)
         VideoProcessingService.removeListener(processingListener)
     }
 
     override fun onDestroy() {
-        cancelPendingScrub()
-        stopFrameHold()
+        cancelJogAndScrub()
         previewJob?.cancel()
         previewJob = null
         isGeneratingPreview = false

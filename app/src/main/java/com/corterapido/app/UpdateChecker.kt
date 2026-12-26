@@ -285,7 +285,7 @@ object UpdateChecker {
         }
     }
 
-    private fun isTrustedRedirectUrl(url: String): Boolean {
+    internal fun isTrustedRedirectUrl(url: String): Boolean {
         if (isTrustedGitHubUrl(url)) return true
         return try {
             val parsed = URL(url)
@@ -294,7 +294,9 @@ object UpdateChecker {
             host == "objects.githubusercontent.com" ||
                 host == "release-assets.githubusercontent.com" ||
                 host == "github-releases.githubusercontent.com" ||
-                host.endsWith(".githubusercontent.com")
+                host.endsWith(".githubusercontent.com") ||
+                host.endsWith(".blob.core.windows.net") ||
+                (host.endsWith(".s3.amazonaws.com") && host.contains("github-production-release-asset"))
         } catch (_: Exception) {
             false
         }
@@ -328,7 +330,7 @@ object UpdateChecker {
     }
 
     private fun loadArchivePackageInfo(pm: PackageManager, apkPath: String): PackageInfo? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageArchiveInfo(
                 apkPath,
                 PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
@@ -340,6 +342,12 @@ object UpdateChecker {
             @Suppress("DEPRECATION")
             pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && primary != null && primary.signingInfo == null) {
+            @Suppress("DEPRECATION")
+            val legacy = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
+            if (legacy != null) return legacy
+        }
+        return primary
     }
 
     private fun loadInstalledPackageInfo(pm: PackageManager, packageName: String): PackageInfo? {
@@ -362,12 +370,12 @@ object UpdateChecker {
     }
 
     private fun extractSigningSha256Digests(info: PackageInfo): Set<String> {
-        val rawSignatures: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = info.signingInfo
-            val certs = when {
-                signingInfo == null -> null
-                signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
-                else -> signingInfo.signingCertificateHistory
+        val rawSignatures: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+            val signingInfo = info.signingInfo!!
+            val certs = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
             }
             certs?.map { it.toByteArray() } ?: emptyList()
         } else {
