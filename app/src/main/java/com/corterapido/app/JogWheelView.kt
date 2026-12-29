@@ -517,10 +517,9 @@ class JogWheelView @JvmOverloads constructor(
 
         internal fun computeHoldFramesPerStep(holdStepIndex: Int): Int {
             return when {
-                holdStepIndex < 10 -> 1
-                holdStepIndex < 25 -> 2
-                holdStepIndex < 45 -> 4
-                else -> 8
+                holdStepIndex < 16 -> 1
+                holdStepIndex < 40 -> 2
+                else -> 3
             }
         }
 
@@ -528,9 +527,8 @@ class JogWheelView @JvmOverloads constructor(
             val safeDensity = if (density > 0f) density else 1f
             val dpPerMs = abs(pxPerMs) / safeDensity
             return when {
-                dpPerMs < 0.65f -> 1
-                dpPerMs < 1.45f -> 2
-                else -> 4
+                dpPerMs < 1.15f -> 1
+                else -> 2
             }
         }
     }

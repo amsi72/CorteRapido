@@ -282,6 +282,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fsPreviewApproveBtnText: TextView
     private var portraitJogWheel: JogWheelView? = null
     private var fullscreenJogWheel: JogWheelView? = null
+    private var scrubEngine: VideoScrubEngine? = null
+    private lateinit var scrubOverlayView: ImageView
+    private var pendingHideScrubOverlay: Boolean = false
+    private val hideScrubOverlayRunnable = Runnable {
+        if (::scrubOverlayView.isInitialized && !isJogInteracting) {
+            scrubOverlayView.visibility = View.GONE
+            scrubOverlayView.setImageBitmap(null)
+        }
+        pendingHideScrubOverlay = false
+    }
     @Volatile private var lastRenderedFramePtsUs: Long = -1L
     @Volatile private var prevRenderedFramePtsUs: Long = -1L
     @Volatile private var observedFrameDeltaUs: Long = 0L
@@ -841,7 +851,39 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        playerView = LayoutInflater.from(this).inflate(R.layout.view_player, previewFrame, false) as PlayerView
+        playerView = (LayoutInflater.from(this).inflate(R.layout.view_player, previewFrame, false) as PlayerView).apply {
+            controllerAutoShow = false
+        }
+        scrubOverlayView = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        scrubEngine = VideoScrubEngine(
+            context = this,
+            onFrameReady = { _, bitmap ->
+                if (!isFinishing && !isDestroyed && ::scrubOverlayView.isInitialized && isJogInteracting) {
+                    uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+                    pendingHideScrubOverlay = false
+                    scrubOverlayView.setImageBitmap(bitmap)
+                    if (scrubOverlayView.visibility != View.VISIBLE) {
+                        scrubOverlayView.visibility = View.VISIBLE
+                    }
+                }
+            },
+            onFallbackNeeded = { targetUs ->
+                if (!isFinishing && !isDestroyed && selectedVideos.isNotEmpty()) {
+                    val targetMs = (targetUs.coerceAtLeast(0L) / 1000L).coerceIn(0L, currentPlayerMaxPosMs())
+                    requestCoalescedExactSeek(targetMs)
+                }
+            }
+        )
         cropOverlayView = CropOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -864,6 +906,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         previewFrame.addView(playerView)
+        previewFrame.addView(scrubOverlayView)
         previewFrame.addView(cropOverlayView)
         previewHost.addView(previewFrame)
 
@@ -2635,6 +2678,16 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        if (::scrubOverlayView.isInitialized) {
+            (scrubOverlayView.parent as? ViewGroup)?.removeView(scrubOverlayView)
+            fullscreenVideoHost.addView(
+                scrubOverlayView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
         playerView.player = null
         playerView.player = player
         playerView.requestLayout()
@@ -2667,6 +2720,17 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        if (::scrubOverlayView.isInitialized) {
+            (scrubOverlayView.parent as? ViewGroup)?.removeView(scrubOverlayView)
+            previewFrame.addView(
+                scrubOverlayView,
+                1,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
         playerView.player = null
         playerView.player = player
         playerView.requestLayout()
@@ -3699,6 +3763,10 @@ class MainActivity : AppCompatActivity() {
                                 val exactMs = ((presentationTimeUs + 500L) / 1000L).coerceAtLeast(0L)
                                 virtualScrubPosUs = presentationTimeUs.coerceAtLeast(0L)
                                 updatePlayheadAndCounters(exactMs)
+                                if (pendingHideScrubOverlay) {
+                                    uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+                                    hideScrubOverlayRunnable.run()
+                                }
                             }
                         }
                     }
@@ -3707,6 +3775,12 @@ class MainActivity : AppCompatActivity() {
             player.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (isPlaying) {
+                        uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+                        pendingHideScrubOverlay = false
+                        if (::scrubOverlayView.isInitialized) {
+                            scrubOverlayView.visibility = View.GONE
+                            scrubOverlayView.setImageBitmap(null)
+                        }
                         virtualScrubPosUs = -1L
                         pendingStepRetryDir = 0
                         pendingStepRetryOriginPtsUs = -1L
@@ -3731,11 +3805,22 @@ class MainActivity : AppCompatActivity() {
                             refreshCounterNow()
                         }
                     } else if (playbackState == Player.STATE_ENDED) {
-                        if (isPreviewActive) {
-                            player.pause()
-                        }
                         if (isSeekInFlight) {
                             onSeekSettled(activeSeekGeneration)
+                        }
+                        if (!isJogInteracting) {
+                            player.pause()
+                            pendingStepRetryDir = 0
+                            pendingStepRetryOriginPtsUs = -1L
+                            pendingStepRetryCount = 0
+                            virtualScrubPosUs = 0L
+                            isDispatchingOwnSeek = true
+                            try {
+                                player.seekTo(0, 0L)
+                            } finally {
+                                isDispatchingOwnSeek = false
+                            }
+                            updatePlayheadAndCounters(0L)
                         }
                     }
                 }
@@ -3866,6 +3951,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateMergePreview() {
         val player = exoPlayer ?: return
         if (selectedVideos.isEmpty()) {
+            scrubEngine?.bindSource(null)
             player.clearMediaItems()
             currentVideoAspectRatio = DEFAULT_VIDEO_RATIO
             previewHintText.visibility = View.VISIBLE
@@ -3873,6 +3959,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         previewHintText.visibility = View.GONE
+        scrubEngine?.bindSource(if (selectedVideos.size == 1) selectedVideos.first() else null, currentFps)
         val mediaItems = selectedVideos.map { MediaItem.fromUri(it) }
         player.setMediaItems(mediaItems)
         player.setPlaybackSpeed(currentSpeed)
@@ -4025,7 +4112,6 @@ class MainActivity : AppCompatActivity() {
             player.pause()
         }
         player.setSeekParameters(SeekParameters.EXACT)
-        playerView.hideController()
     }
 
     private fun markStartFromPlayback() {
@@ -4064,6 +4150,9 @@ class MainActivity : AppCompatActivity() {
         if (selectedVideos.isEmpty()) return
         val wasPlaying = player.isPlaying || player.playWhenReady
         preparePausedForScrub(player)
+        playerView.hideController()
+        uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+        pendingHideScrubOverlay = false
         pendingStepRetryDir = 0
         pendingStepRetryOriginPtsUs = -1L
         pendingStepRetryCount = 0
@@ -4160,7 +4249,13 @@ class MainActivity : AppCompatActivity() {
         lastRequestedSeekMs = targetMs
         holdGraceUntilUptimeMs = SystemClock.uptimeMillis() + HOLD_SETTLE_GRACE_MS
         updatePlayheadAndCounters(currentEffectivePositionMs())
-        requestCoalescedExactSeek(targetMs)
+        val engine = scrubEngine
+        if (engine != null && selectedVideos.size == 1 && !isPreviewActive) {
+            engine.bindSource(selectedVideos.first(), currentFps)
+            engine.requestFrame(virtualScrubPosUs)
+        } else {
+            requestCoalescedExactSeek(targetMs)
+        }
     }
 
     private fun previewTimelineHandleMs(targetMs: Long) {
@@ -4180,7 +4275,13 @@ class MainActivity : AppCompatActivity() {
         lastRequestedSeekMs = clamped
         holdGraceUntilUptimeMs = SystemClock.uptimeMillis() + HOLD_SETTLE_GRACE_MS
         updatePlayheadAndCounters(clamped)
-        requestCoalescedExactSeek(clamped)
+        val engine = scrubEngine
+        if (engine != null && selectedVideos.size == 1 && !isPreviewActive) {
+            engine.bindSource(selectedVideos.first(), currentFps)
+            engine.requestFrame(virtualScrubPosUs)
+        } else {
+            requestCoalescedExactSeek(clamped)
+        }
     }
 
     private fun requestCoalescedExactSeek(targetMs: Long) {
@@ -4239,20 +4340,43 @@ class MainActivity : AppCompatActivity() {
         didMultiFrameScrubDuringInteraction = false
         if (!wasInteracting) return
         holdGraceUntilUptimeMs = SystemClock.uptimeMillis() + HOLD_SETTLE_GRACE_MS
-        val player = exoPlayer ?: return
-        if (selectedVideos.isEmpty()) return
+        val player = exoPlayer ?: run {
+            uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+            hideScrubOverlayRunnable.run()
+            return
+        }
+        if (selectedVideos.isEmpty()) {
+            uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+            hideScrubOverlayRunnable.run()
+            return
+        }
         player.setSeekParameters(SeekParameters.EXACT)
+        val overlayVisible = ::scrubOverlayView.isInitialized && scrubOverlayView.visibility == View.VISIBLE
         if (hadMultiScrub && lastRequestedSeekMs >= 0L) {
             val clamped = lastRequestedSeekMs.coerceIn(0L, currentPlayerMaxPosMs(player))
-            if (clamped != dispatchedSeekMs && clamped != pendingQueuedSeekMs) {
+            if (overlayVisible) {
+                pendingHideScrubOverlay = true
+                uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+                uiHandler.postDelayed(hideScrubOverlayRunnable, 220L)
+                requestCoalescedExactSeek(clamped)
+            } else if (clamped != dispatchedSeekMs && clamped != pendingQueuedSeekMs) {
                 requestCoalescedExactSeek(clamped)
             }
             updatePlayheadAndCounters(currentEffectivePositionMs())
+        } else if (overlayVisible) {
+            uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+            hideScrubOverlayRunnable.run()
         }
     }
 
     private fun cancelPendingScrub() {
         uiHandler.removeCallbacks(seekWatchdogRunnable)
+        uiHandler.removeCallbacks(hideScrubOverlayRunnable)
+        pendingHideScrubOverlay = false
+        if (::scrubOverlayView.isInitialized) {
+            scrubOverlayView.visibility = View.GONE
+            scrubOverlayView.setImageBitmap(null)
+        }
         isJogInteracting = false
         didMultiFrameScrubDuringInteraction = false
         isSeekInFlight = false
@@ -5396,6 +5520,8 @@ class MainActivity : AppCompatActivity() {
         FloatingBridge.onKeepBackground = null
         FloatingBridge.onCloseApp = null
         FloatingBridge.getStatusSummary = null
+        scrubEngine?.release()
+        scrubEngine = null
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()

@@ -125,16 +125,32 @@ class CorteRapidoUnitTest {
     @Test
     fun jogWheelHoldAccelerationAndVelocityMultipliers() {
         assertEquals(1, JogWheelView.computeHoldFramesPerStep(0))
-        assertEquals(1, JogWheelView.computeHoldFramesPerStep(9))
-        assertEquals(2, JogWheelView.computeHoldFramesPerStep(10))
-        assertEquals(2, JogWheelView.computeHoldFramesPerStep(24))
-        assertEquals(4, JogWheelView.computeHoldFramesPerStep(25))
-        assertEquals(4, JogWheelView.computeHoldFramesPerStep(44))
-        assertEquals(8, JogWheelView.computeHoldFramesPerStep(45))
+        assertEquals(1, JogWheelView.computeHoldFramesPerStep(15))
+        assertEquals(2, JogWheelView.computeHoldFramesPerStep(16))
+        assertEquals(2, JogWheelView.computeHoldFramesPerStep(39))
+        assertEquals(3, JogWheelView.computeHoldFramesPerStep(40))
 
-        assertEquals(1, JogWheelView.computeDragFrameMultiplier(0.9f, 2f))
-        assertEquals(2, JogWheelView.computeDragFrameMultiplier(2.0f, 2f))
-        assertEquals(4, JogWheelView.computeDragFrameMultiplier(4.0f, 2f))
+        assertEquals(1, JogWheelView.computeDragFrameMultiplier(1.0f, 2f))
+        assertEquals(1, JogWheelView.computeDragFrameMultiplier(2.2f, 2f))
+        assertEquals(2, JogWheelView.computeDragFrameMultiplier(3.0f, 2f))
+    }
+
+    @Test
+    fun videoScrubEngineHelpersWork() {
+        assertEquals(0, VideoScrubEngine.normalizeRotation(0))
+        assertEquals(90, VideoScrubEngine.normalizeRotation(90))
+        assertEquals(180, VideoScrubEngine.normalizeRotation(180))
+        assertEquals(270, VideoScrubEngine.normalizeRotation(-90))
+
+        assertEquals(540 to 304, VideoScrubEngine.computeScaledSize(1920, 1080, 540))
+        assertEquals(304 to 540, VideoScrubEngine.computeScaledSize(1080, 1920, 540))
+        assertEquals(320 to 240, VideoScrubEngine.computeScaledSize(320, 240, 540))
+
+        assertFalse(VideoScrubEngine.shouldSequentialDecode(-1L, 500_000L))
+        assertTrue(VideoScrubEngine.shouldSequentialDecode(500_000L, 533_333L))
+        assertFalse(VideoScrubEngine.shouldSequentialDecode(500_000L, 466_666L))
+        assertFalse(VideoScrubEngine.shouldSequentialDecode(500_000L, 5_000_000L))
+        assertTrue(VideoScrubEngine.bucketKey(1_000_000L, 33_333L) == VideoScrubEngine.bucketKey(1_001_000L, 33_333L))
     }
 
     @Test
